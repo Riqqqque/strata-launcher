@@ -21,7 +21,8 @@ use windows_sys::Win32::{
             SHFILEOPSTRUCTW, SHFileOperationW, ShellExecuteW,
         },
         WindowsAndMessaging::{
-            ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SW_SHOWNORMAL,
+            ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+            SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SystemParametersInfoW,
         },
     },
 };
@@ -100,6 +101,14 @@ pub fn total_ram_mb() -> u32 {
 pub fn give_back_memory() {
     // SAFETY: the handle always means this process, and the two maximums ask Windows to trim it.
     unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+}
+
+/// Whether Windows itself shows animations.
+pub fn animations() -> bool {
+    let mut on = 1i32;
+    // SAFETY: the setting is a BOOL, and `on` lives through the call.
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as _, 0) };
+    on != 0
 }
 
 /// Local time for logs.

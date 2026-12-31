@@ -154,7 +154,7 @@ impl Default for Settings {
             window: 0,
             on_start: 1,
             show_after: true,
-            animations: true,
+            animations: crate::win::animations(),
             dim: 92,
             square: false,
             scale: 100,

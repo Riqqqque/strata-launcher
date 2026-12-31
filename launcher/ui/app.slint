@@ -1,4 +1,4 @@
-import { Look, Ease, Icons, Icon, Press, Button, IconButton, Go, Switch, Choice, Range, Field, Scroll, Row, Dropdown } from "parts.slint";
+import { Look, Ease, Icons, Icon, Press, Button, IconButton, Go, Switch, Choice, Range, Field, Scroll, Row, Dropdown, Rise } from "parts.slint";
 export { Look }
 
 // A panel on the Play page.
@@ -31,14 +31,19 @@ global Art {
     out property <[float]> focus: [0.44, 0.37, 0.46, 0.4, 0.24, 0.66, 0.5, 0.8, 0.6, 0.5];
 }
 
-// Fades and rises when it becomes the current page.
+// Pages lie side by side in the order of the tabs, so going right brings the next one in from the right.
 component Page inherits Rectangle {
-    in property <bool> on;
+    in property <int> place;
+    in property <int> current;
+    out property <bool> on: place == current;
+    // Stays until it has faded out, so its content can leave with it.
+    out property <bool> alive: on || self.opacity > 0;
     visible: self.opacity > 0;
     opacity: on ? 1 : 0;
-    y: on ? 62px : 74px;
-    animate opacity { duration: Look.t(280ms); }
-    animate y { duration: Look.t(420ms); easing: Ease.soft; }
+    x: on ? 0px : place < current ? -90px : 90px;
+    y: 62px;
+    animate opacity { duration: Look.t(on ? 360ms : 170ms); delay: Look.t(on ? 70ms : 0ms); }
+    animate x { duration: Look.t(on ? 560ms : 260ms); easing: Ease.soft; }
 }
 
 // The front of the head from a player's skin, with the hat on top.
@@ -73,51 +78,57 @@ component Panel inherits Press {
     ring: -4px;
     label: world.name + ", " + world.tag;
     background: Look.ink;
+    property <bool> told: root.open && !root.quiet && root.shown;
+    // Shown one after another when the window opens.
+    in property <int> n;
+    in property <bool> shown;
     art := Image {
-        property <float> grow: root.hover && !root.open ? 1.05 : 1;
+        // Closed scenes are a little closer. Opening one steps back to show all of it.
+        property <float> grow: !root.shown ? 1.2 : root.open ? 1 : root.hover ? 1.13 : 1.08;
         source: Art.all[root.world.art];
         image-fit: cover;
         width: max(root.full, root.height * 16 / 9) * grow;
         height: root.height * grow;
         x: clamp(root.width / 2 - self.width * Art.focus[root.world.art], root.width - self.width, 0px);
-        animate grow { duration: Look.t(600ms); easing: Ease.soft; }
+        y: (root.height - self.height) * 0.6;
+        animate grow { duration: Look.t(root.open ? 1100ms : 700ms); easing: Ease.soft; }
         accessible-role: none;
     }
     Rectangle {
         background: #0c1016;
-        opacity: root.open ? 0 : root.hover ? 0.12 : 0.36;
-        animate opacity { duration: Look.t(400ms); }
+        opacity: root.open ? 0 : root.hover ? 0.1 : 0.38;
+        animate opacity { duration: Look.t(520ms); easing: ease-out; }
     }
     Rectangle {
         background: @linear-gradient(0deg, #0c1016e0 0%, #0c101600 58%);
     }
     // Closed: just the name.
     VerticalLayout {
+        property <bool> on: !root.open && !root.quiet && root.shown;
         x: 18px;
+        y: on ? 0px : 10px;
         width: parent.width - 28px;
+        height: parent.height;
         alignment: end;
         padding-bottom: 24px;
         spacing: 1px;
-        opacity: root.open || root.quiet ? 0 : 1;
-        animate opacity { duration: Look.t(260ms); }
+        opacity: on ? 1 : 0;
+        animate opacity { duration: Look.t(on ? 340ms : 110ms); delay: Look.t(on ? 240ms : 0ms); }
+        animate y { duration: Look.t(on ? 520ms : 110ms); delay: Look.t(on ? 240ms : 0ms); easing: Ease.soft; }
         Text { text: root.world.name; font-size: 16px; font-weight: 700; overflow: elide; accessible-role: none; }
         Text { text: root.world.tag; font-size: 12.5px; color: #ffffffd9; overflow: elide; accessible-role: none; }
     }
     // Open: everything needed to play.
-    Rectangle {
-        x: 0px;
-        width: root.open-width;
-        opacity: root.open && !root.quiet ? 1 : 0;
-        visible: self.opacity > 0;
-        animate opacity { duration: Look.t(root.open && !root.quiet ? 420ms : 160ms); delay: Look.t(root.open && !root.quiet ? 120ms : 0ms); }
-        VerticalLayout {
-            x: 24px;
-            y: root.open ? 0px : 14px;
-            width: parent.width - 48px;
-            height: parent.height;
-            alignment: end;
-            padding-bottom: 26px;
-            animate y { duration: Look.t(520ms); delay: Look.t(100ms); easing: Ease.soft; }
+    VerticalLayout {
+        x: 24px;
+        width: root.open-width - 48px;
+        height: parent.height;
+        alignment: end;
+        padding-bottom: 26px;
+        Rise {
+            on: root.told;
+            n: 0;
+            from: 34px;
             Text {
                 text: root.world.name;
                 font-size: root.world.name.character-count > 14 ? 36px : 54px;
@@ -125,10 +136,18 @@ component Panel inherits Press {
                 letter-spacing: -1.6px;
                 overflow: elide;
             }
+        }
+        Rise {
+            on: root.told;
+            n: 1;
             Text { text: root.world.text; font-size: 14.5px; color: #ffffffe0; wrap: word-wrap; }
             Rectangle { height: 5px; }
             Text { text: root.world.tag; font-size: 12.5px; color: Look.dim; visible: root.world.tag != ""; }
-            Rectangle { height: 16px; }
+        }
+        Rectangle { height: 16px; }
+        Rise {
+            on: root.told;
+            n: 2;
             HorizontalLayout {
                 alignment: start;
                 spacing: 8px;
@@ -136,7 +155,7 @@ component Panel inherits Press {
                     text: root.busy ? root.busy-text : root.world.running ? "Running" : root.world.play;
                     busy: root.busy;
                     progress: root.busy-part;
-                    enabled: root.open && !root.world.running;
+                    enabled: root.told && !root.world.running;
                     clicked => { root.play(); }
                 }
                 Button {
@@ -144,11 +163,18 @@ component Panel inherits Press {
                     border-radius: Look.r(11px);
                     pad: 18px;
                     text: root.busy ? "Cancel" : root.world.other;
-                    enabled: root.open;
+                    enabled: root.told;
                     clicked => { if (root.busy) { root.cancel(); } else { root.other(); } }
                 }
             }
         }
+    }
+    // The curtain at the start.
+    Rectangle {
+        y: root.shown || !Look.motion ? -self.height : 0px;
+        height: parent.height;
+        background: Look.ink;
+        animate y { duration: Look.t(900ms); delay: Look.t(root.n * 90ms); easing: Ease.glide; }
     }
 }
 
@@ -236,17 +262,22 @@ component NavTab inherits Press {
     }
 }
 
-component SideNav inherits VerticalLayout {
+component SideNav inherits Rectangle {
     in property <[string]> names;
     in-out property <int> current;
-    alignment: start;
-    spacing: 2px;
-    for name[i] in names: Press {
-        label: name;
+    height: names.length * 38px;
+    Rectangle {
+        y: root.current * 38px;
         height: 36px;
         border-radius: Look.r(9px);
-        background: i == root.current ? Look.fill2 : #ffffff00;
-        animate background { duration: Look.t(200ms); }
+        background: Look.fill2;
+        animate y { duration: Look.t(380ms); easing: Ease.soft; }
+    }
+    for name[i] in names: Press {
+        y: i * 38px;
+        height: 36px;
+        label: name;
+        border-radius: Look.r(9px);
         accessible-role: tab;
         accessible-item-selected: i == root.current;
         clicked => { root.current = i; }
@@ -418,6 +449,8 @@ export component App inherits Window {
     callback open-data;
     callback open-link(string);
     callback page-shown(int);
+    // The window is on screen, so the opening can start.
+    in-out property <bool> ready;
     in property <bool> can-sign-in;
     in property <bool> signing-in;
     in property <string> player;
@@ -444,13 +477,18 @@ export component App inherits Window {
 
     public function show(to: int) {
         root.page = to;
+        keys.focus();
         root.page-shown(to);
     }
     public function clear-name() { edit-field.text = root.edit-name; }
 
     property <bool> dimmed: page != 0;
+    // One instance sits between its own tab and the next one.
+    property <int> edit-place: edit-preset ? 1 : 3;
+    property <int> at: page == 4 ? edit-place : page * 2;
 
-    FocusScope {
+    forward-focus: keys;
+    keys := FocusScope {
         key-pressed(e) => {
             if (e.text == Key.Escape) {
                 if (root.crashed) { root.crashed = false; }
@@ -476,6 +514,8 @@ export component App inherits Window {
         property <length> open: self.width - closed * (count - 1);
         for w[i] in root.worlds: Panel {
             world: w;
+            n: i;
+            shown: root.ready;
             open: i == root.open-world;
             full: stage.width;
             quiet: root.dimmed;
@@ -487,13 +527,14 @@ export component App inherits Window {
             busy: root.busy-id == w.id && w.id != "";
             busy-text: root.busy-text;
             busy-part: root.busy-part;
-            animate x, width { duration: Look.t(560ms); easing: Ease.soft; }
+            animate x, width { duration: Look.t(720ms); easing: Ease.glide; }
             clicked => { root.open-world = i; }
             play => { root.play(w.id); }
             other => { root.other(w.id); }
             cancel => { root.cancel(); }
         }
-        Rectangle { y: 0px; height: 170px; background: @linear-gradient(180deg, #0c1016b8 0%, #0c101600 100%); }
+        // Dark enough behind the tabs and buttons that the lines between scenes don't run through them.
+        Rectangle { y: 0px; height: 150px; background: @linear-gradient(180deg, #0c1016 0%, #0c1016f2 36%, #0c101600 100%); }
         Rectangle {
             visible: self.opacity > 0;
             opacity: root.dimmed ? 1 : 0;
@@ -515,7 +556,7 @@ export component App inherits Window {
             height: 34px;
             label: root.player != "" ? "Account: " + root.player : who.text;
             border-radius: Look.r(9px);
-            background: self.hover ? Look.fill3 : Look.fill2;
+            background: self.hover ? #3b424d : #2a3039;
             animate background { duration: Look.t(200ms); }
             clicked => {
                 root.settings-tab = 0;
@@ -562,8 +603,9 @@ export component App inherits Window {
     }
 
     // Instances
-    Page {
-        on: root.page == 1;
+    instances-page := Page {
+        place: 2;
+        current: root.at;
         width: root.width;
         height: root.height - 62px;
         HorizontalLayout {
@@ -576,7 +618,7 @@ export component App inherits Window {
             Button { text: "New instance"; clicked => { root.start-create(); } }
         }
         Text { x: 20px; y: 52px; text: root.cards-note; color: Look.dim; font-size: 12.5px; }
-        if root.page == 1: Scroll {
+        if instances-page.alive: Scroll {
             x: 20px;
             y: 62px + (root.cards-note != "" ? 14px : 0px);
             width: parent.width - 26px;
@@ -622,8 +664,9 @@ export component App inherits Window {
     }
 
     // Mods
-    Page {
-        on: root.page == 2;
+    mods-page := Page {
+        place: 4;
+        current: root.at;
         width: root.width;
         height: root.height - 62px;
         HorizontalLayout {
@@ -658,7 +701,7 @@ export component App inherits Window {
             triggered => { self.running = false; root.search(query.text); }
         }
         changed on => { if (self.on) { query.take-focus(); } }
-        if root.page == 2: Scroll {
+        if mods-page.alive: Scroll {
             x: 20px;
             y: 108px;
             width: parent.width - 26px;
@@ -691,8 +734,9 @@ export component App inherits Window {
     }
 
     // One instance or preset
-    Page {
-        on: root.page == 4;
+    edit-page := Page {
+        place: root.edit-place;
+        current: root.at;
         width: root.width;
         height: root.height - 62px;
         HorizontalLayout {
@@ -732,7 +776,7 @@ export component App inherits Window {
             names: ["Mods", "Options", "Logs"];
             current <=> root.edit-tab;
         }
-        if root.page == 4 && root.edit-tab == 0: Rectangle {
+        if edit-page.alive && root.edit-tab == 0: Rectangle {
             x: 194px;
             y: 62px;
             width: parent.width - 200px;
@@ -776,7 +820,7 @@ export component App inherits Window {
             running: root.page == 4 && root.edit-tab == 2;
             triggered => { root.show-log(root.log-filter == 1); }
         }
-        if root.page == 4 && root.edit-tab == 2: Rectangle {
+        if edit-page.alive && root.edit-tab == 2: Rectangle {
             x: 194px;
             y: 62px;
             width: parent.width - 200px;
@@ -821,14 +865,14 @@ export component App inherits Window {
                 }
             }
         }
-        Scroll {
-            visible: root.page == 4 && root.edit-tab == 1;
+        if edit-page.alive && root.edit-tab == 1: Scroll {
             x: 194px;
             y: 62px;
             width: parent.width - 200px;
             height: parent.height - 74px;
             if !root.edit-preset: Row { title: "Name"; }
             Row {
+                n: 1;
                 title: "Own memory setting";
                 note: "Off uses the amount from Settings";
                 Switch {
@@ -838,6 +882,7 @@ export component App inherits Window {
                 }
             }
             if root.edit-own-memory: Row {
+                n: 2;
                 title: "Most this game can use";
                 Range {
                     label: "Most this game can use";
@@ -848,26 +893,31 @@ export component App inherits Window {
                 }
             }
             if root.edit-loader != "": Row {
+                n: 3;
                 title: root.edit-loader;
                 note: "The next start gets the newest one if you update";
                 Button { text: "Update"; enabled: !root.edit-running && root.busy-id == ""; clicked => { root.newest-loader(); } }
             }
             Row {
+                n: 4;
                 title: "Check every file";
                 note: "Finds damaged game files and downloads them again";
                 Button { text: "Check"; enabled: !root.edit-running && root.busy-id == ""; clicked => { root.check-files(); } }
             }
             Row {
+                n: 5;
                 title: "Make a copy";
                 note: root.edit-preset ? "Turns this preset into your own instance" : "Includes worlds, mods and settings";
                 Button { text: "Copy"; enabled: !root.edit-running && root.busy-id == ""; clicked => { root.copy(); } }
             }
             if root.edit-preset: Row {
+                n: 6;
                 title: "Bring back removed mods";
                 note: "Adds the preset's own mods again on the next start. Yours stay.";
                 Button { text: "Bring back"; enabled: !root.edit-running && root.busy-id == ""; clicked => { root.restore-mods(); } }
             }
             Row {
+                n: 7;
                 last: true;
                 title: root.edit-preset ? "Start over" : "Delete";
                 note: "Moves its worlds, mods and settings to the Recycle Bin";
@@ -880,7 +930,7 @@ export component App inherits Window {
             }
         }
         edit-field := Field {
-            visible: root.page == 4 && root.edit-tab == 1 && !root.edit-preset;
+            visible: root.edit-tab == 1 && !root.edit-preset;
             x: parent.width - 20px - self.width;
             y: 69px;
             width: 260px;
@@ -894,8 +944,9 @@ export component App inherits Window {
     }
 
     // Settings
-    Page {
-        on: root.page == 3;
+    settings-page := Page {
+        place: 6;
+        current: root.at;
         width: root.width;
         height: root.height - 62px;
         SideNav {
@@ -905,7 +956,7 @@ export component App inherits Window {
             names: ["Account", "General", "Appearance", "Game", "Memory", "About"];
             current <=> root.settings-tab;
         }
-        if root.page == 3: Scroll {
+        if settings-page.alive: Scroll {
             x: 194px;
             y: 0px;
             width: parent.width - 200px;

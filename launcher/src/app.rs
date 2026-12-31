@@ -1104,6 +1104,8 @@ pub fn dress(ui: &App) {
         return later(20, dress);
     }
     apply_scale(ui);
+    // The closed curtain has to be drawn once before it can open.
+    later.clone()(90, |ui| ui.set_ready(true));
     // Windows reports the screen's own scale once more while the window opens.
     later(150, apply_scale);
 }

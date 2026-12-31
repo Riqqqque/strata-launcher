@@ -23,6 +23,8 @@ export global Look {
 // Fast at the start, soft at the end.
 export global Ease {
     out property <easing> soft: cubic-bezier(0.22, 0.9, 0.3, 1);
+    // For big moves: a gentle start and a long, calm stop.
+    out property <easing> glide: cubic-bezier(0.3, 0.75, 0.05, 1);
 }
 
 export global Icons {
@@ -495,5 +497,21 @@ export component Dropdown inherits Press {
                 }
             }
         }
+    }
+}
+
+// Lets its content rise into place, one after another when `n` counts up. Leaves faster than it comes.
+export component Rise inherits Rectangle {
+    in property <bool> on: true;
+    in property <int> n;
+    in property <length> from: 22px;
+    height: inner.preferred-height;
+    inner := VerticalLayout {
+        y: root.on ? 0px : root.from;
+        width: root.width;
+        opacity: root.on ? 1 : 0;
+        animate y { duration: Look.t(root.on ? 620ms : 180ms); delay: Look.t(root.on ? 130ms + root.n * 55ms : 0ms); easing: Ease.soft; }
+        animate opacity { duration: Look.t(root.on ? 420ms : 130ms); delay: Look.t(root.on ? 130ms + root.n * 55ms : 0ms); }
+        @children
     }
 }

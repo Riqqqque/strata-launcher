@@ -13,6 +13,13 @@ use windows_sys::Win32::{
     },
 };
 
+/// Slint turns every animation off when Windows' own effects are off, and looks again each time the window gets
+/// focus. Strata has its own switch for this, so that one decides.
+fn own_motion() {
+    use i_slint_core::{MotionPreference, with_existing_context};
+    let _ = with_existing_context(|c| c.set_motion_preference(MotionPreference::NoPreference));
+}
+
 /// How close to the edge a drag resizes, before screen scaling.
 const EDGE: f32 = 6.0;
 
@@ -34,6 +41,7 @@ fn handle(ui: &App) -> Option<HWND> {
 /// Safe to call again whenever the window comes back.
 pub fn attach(ui: &App) {
     UI.with(|u| *u.borrow_mut() = ui.as_weak());
+    own_motion();
     if let Some(hwnd) = handle(ui) {
         // SAFETY: the window belongs to this thread, and `proc` lives as long as the program.
         unsafe { SetWindowSubclass(hwnd, Some(proc), 1, 0) };
@@ -142,6 +150,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _: us
             if let Some(ui) = ui().filter(|_| w != SIZE_MINIMIZED as WPARAM) {
                 ui.set_is_maximized(w == SIZE_MAXIMIZED as WPARAM);
             }
+            done
+        }
+        WM_SETFOCUS | WM_ACTIVATE => {
+            let done = next();
+            own_motion();
+            slint::Timer::single_shot(Duration::ZERO, own_motion);
             done
         }
         WM_DPICHANGED => {
