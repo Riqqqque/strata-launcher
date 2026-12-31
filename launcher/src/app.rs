@@ -1,0 +1,1109 @@
+//! Connects the window to instances, downloads and running games.
+use crate::{
+    App, Card, FoundRow, LogLine, Look, ModRow, World, auth,
+    crash::{self, Ended, Finding, Fix},
+    frame, game, log,
+    mods::{self, Jar},
+    net::{CANCELLED, Task},
+    store::{self, Loader, Next, PRESETS, Recent, Res, SPEED, Settings, Store, next_to_play},
+    win,
+};
+use slint::{
+    ComponentHandle, Model, ModelRc, SharedString, ToSharedString, VecModel, Weak, winit_030::WinitWindowAccessor,
+};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+    },
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
+/// What the button in the message at the bottom does.
+#[derive(Clone)]
+enum Action {
+    None,
+    Play(String),
+    LauncherLog,
+}
+
+pub struct Launcher {
+    store: Store,
+    ui: Weak<App>,
+    /// Setting up and installing change shared files, so they take turns.
+    work: Mutex<()>,
+    /// The launch being prepared and its cancel flag.
+    busy: Mutex<Option<(String, Arc<AtomicBool>)>>,
+    games: AtomicU64,
+    editing: Mutex<String>,
+    targets: Mutex<Vec<String>>,
+    target: Mutex<String>,
+    search: AtomicU64,
+    query: Mutex<String>,
+    installing: Mutex<Vec<(String, String)>>,
+    action: Mutex<Action>,
+    /// What the "are you sure" dialog is about.
+    doomed: Mutex<Option<String>>,
+    versions: Mutex<Vec<String>>,
+    /// The crash on screen, or the last one there was.
+    crash: Mutex<Option<(String, Finding)>>,
+    /// Cancels the sign-in that is waiting for the browser.
+    signing: Mutex<Option<Arc<AtomicBool>>>,
+    /// Which log is shown and how long it was, to skip reading it again.
+    shown: Mutex<(String, u64, bool)>,
+}
+
+type Shared = Arc<Launcher>;
+
+fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(items))
+}
+fn tag(version: &str, loader: Loader) -> String {
+    match loader {
+        Loader::Vanilla => version.into(),
+        l => format!("{version} {}", l.label()),
+    }
+}
+/// Each own instance keeps one scene.
+fn art(id: &str) -> i32 {
+    (id.bytes().map(u32::from).sum::<u32>() % 6) as i32
+}
+fn names(all: &[Recent]) -> String {
+    let quoted: Vec<_> = all.iter().map(|r| r.name.as_str()).collect();
+    match quoted.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => quoted.concat(),
+    }
+}
+
+impl Launcher {
+    pub fn new(store: Store, ui: &App) -> Shared {
+        let _ = std::fs::remove_dir_all(store.tmp()); // Only half-finished downloads live there.
+        let _ = std::fs::create_dir_all(store.tmp());
+        Arc::new(Self {
+            store,
+            ui: ui.as_weak(),
+            work: Mutex::default(),
+            busy: Mutex::default(),
+            games: AtomicU64::new(0),
+            editing: Mutex::default(),
+            targets: Mutex::default(),
+            target: Mutex::default(),
+            search: AtomicU64::new(0),
+            query: Mutex::default(),
+            installing: Mutex::default(),
+            action: Mutex::new(Action::None),
+            doomed: Mutex::default(),
+            versions: Mutex::default(),
+            crash: Mutex::default(),
+            signing: Mutex::default(),
+            shown: Mutex::default(),
+        })
+    }
+
+    fn on_ui(&self, f: impl FnOnce(App) + Send + 'static) {
+        let _ = self.ui.upgrade_in_event_loop(f);
+    }
+
+    fn tell(&self, text: impl Into<String>, bad: bool, action: Action) {
+        let text = text.into();
+        if bad {
+            log::write(&format!("Told the player: {text}"));
+        }
+        let label = match &action {
+            Action::None => "",
+            Action::Play(_) if bad => "Try again",
+            Action::Play(_) => "Play",
+            Action::LauncherLog => "Open log",
+        };
+        *self.action.lock().unwrap() = action;
+        self.on_ui(move |ui| {
+            ui.set_notice_action(label.into());
+            ui.set_notice_bad(bad);
+            ui.set_notice(text.into());
+        });
+    }
+    /// Shows an error if there is one.
+    fn check<T>(&self, r: Res<T>) -> Option<T> {
+        r.map_err(|e| self.tell(e, true, Action::None)).ok()
+    }
+
+    // Lists
+
+    /// Reads instances and history again. `reopen` also moves Play to whatever was played last.
+    pub fn refresh(&self, reopen: bool) {
+        let s = &self.store;
+        let running = |id: &str| game::is_running(s, id);
+        let mut worlds: Vec<World> = PRESETS
+            .iter()
+            .enumerate()
+            .map(|(i, p)| World {
+                id: p.id.into(),
+                name: p.name.into(),
+                text: p.text.into(),
+                tag: tag(p.version, p.loader).into(),
+                art: i as i32,
+                play: "Play".into(),
+                other: "Customize".into(),
+                gone: false,
+                running: running(p.id),
+            })
+            .collect();
+        let mut open = 0;
+        match next_to_play(&s.recents(), |id| s.exists(id)) {
+            Next::NothingPlayed => {}
+            Next::Launch(r) => match worlds.iter().position(|w| w.id == r.id) {
+                Some(i) => open = i,
+                None => {
+                    if let Ok(i) = s.get(&r.id) {
+                        let world = World {
+                            name: i.name.into(),
+                            text: "The last one you played.".into(),
+                            tag: tag(&i.version, i.loader).into(),
+                            art: art(&r.id),
+                            play: "Play".into(),
+                            other: "Edit".into(),
+                            gone: false,
+                            running: running(&r.id),
+                            id: r.id.into(),
+                        };
+                        worlds.insert(0, world);
+                    }
+                }
+            },
+            Next::Missing { gone, next } => {
+                let are = if gone.len() == 1 { "is" } else { "are" };
+                let (text, play) = match &next {
+                    Some(r) => (
+                        format!("You played {} before that. Want that one instead?", r.name),
+                        format!("Play {}", r.name),
+                    ),
+                    None => {
+                        ("Nothing else in your history is left. Pick one of the presets.".into(), "Show presets".into())
+                    }
+                };
+                let world = World {
+                    id: next.map(|r| r.id).unwrap_or_default().into(),
+                    name: format!("{} {are} gone", names(&gone)).into(),
+                    text: text.into(),
+                    tag: "".into(),
+                    art: 4,
+                    play: play.into(),
+                    other: "Not now".into(),
+                    gone: true,
+                    running: false,
+                };
+                worlds.insert(0, world);
+            }
+        }
+        let cards: Vec<Card> = s
+            .instances()
+            .into_iter()
+            .map(|(id, i)| Card {
+                name: i.name.into(),
+                tag: tag(&i.version, i.loader).into(),
+                art: art(&id),
+                running: running(&id),
+                id: id.into(),
+            })
+            .collect();
+        let note = match s.damaged().as_slice() {
+            [] => String::new(),
+            bad => format!("Couldn't read the instance file in {}. Its worlds and mods are untouched.", bad.join(", ")),
+        };
+        let editing = self.editing.lock().unwrap().clone();
+        let edit_running = !editing.is_empty() && running(&editing);
+        self.on_ui(move |ui| {
+            let was = ui.get_worlds().row_data(ui.get_open_world() as usize).map(|w| (w.id, w.gone));
+            let now = worlds.iter().position(|w| was.as_ref() == Some(&(w.id.clone(), w.gone)));
+            ui.set_open_world(now.filter(|_| !reopen).unwrap_or(open) as i32);
+            // Keep the same rows when nothing was added, so panels can glide instead of being rebuilt.
+            let old = ui.get_worlds();
+            if old.row_count() == worlds.len() {
+                for (i, w) in worlds.into_iter().enumerate() {
+                    old.set_row_data(i, w);
+                }
+            } else {
+                ui.set_worlds(model(worlds));
+            }
+            ui.set_cards(model(cards));
+            ui.set_cards_note(note.into());
+            ui.set_edit_running(edit_running);
+        });
+    }
+
+    fn edit(self: &Shared, id: &str, page: bool) {
+        *self.editing.lock().unwrap() = id.into();
+        let Some(inst) = self.check(self.store.get(id)) else { return };
+        let running = game::is_running(&self.store, id);
+        let preset = PRESETS.iter().any(|p| p.id == id);
+        let id = id.to_string();
+        let shown = game::memory(&inst, &self.store.settings(), 0);
+        self.on_ui(move |ui| {
+            ui.set_edit_name(inst.name.to_shared_string());
+            ui.set_edit_tag(tag(&inst.version, inst.loader).into());
+            ui.set_edit_loader(match inst.loader_version.as_str() {
+                "" => "".into(),
+                v => format!("{} {v}", inst.loader.label()).into(),
+            });
+            ui.set_edit_preset(preset);
+            ui.set_edit_running(running);
+            ui.set_edit_moddable(inst.loader.slug().is_some());
+            ui.set_edit_own_memory(inst.memory_mb.is_some());
+            ui.set_edit_memory(shown as f32 / 1024.0);
+            if ui.get_edit_id() != id {
+                ui.set_edit_mods(model(vec![]));
+                ui.set_edit_mods_note("".into());
+                ui.set_edit_tab(0);
+            }
+            ui.set_edit_id(id.into());
+            ui.invoke_clear_name();
+            if page {
+                ui.invoke_show(4);
+            }
+        });
+        self.list_mods();
+    }
+
+    /// Reads the mods of the instance being edited, away from the window because it opens every file.
+    fn list_mods(self: &Shared) {
+        let (me, id) = (self.clone(), self.editing.lock().unwrap().clone());
+        if id.is_empty() {
+            return;
+        }
+        thread::spawn(move || {
+            let Ok(inst) = me.store.get(&id) else { return };
+            let jars = mods::jars(&me.store, &id);
+            let mut rows: Vec<ModRow> = jars
+                .iter()
+                .map(|j| {
+                    let a = mods::about(&me.store, &id, j);
+                    let ours = inst.mods.values().any(|t| t.by_strata && t.file == j.file);
+                    let version: String = a.version.chars().take(40).collect();
+                    let from = if ours { "Part of the setup" } else { "Added by you" };
+                    let note = if version.is_empty() { from.into() } else { format!("{version}  ·  {from}") };
+                    ModRow { file: j.file.to_shared_string(), name: a.name.into(), note: note.into(), on: j.on }
+                })
+                .collect();
+            rows.sort_by_key(|r| r.name.to_lowercase());
+            let on = jars.iter().filter(|j| j.on).count();
+            let waiting = if inst.loader.slug().is_some() { me.store.pending(&id, &inst).len() } else { 0 };
+            let note = match (rows.len(), waiting) {
+                _ if inst.loader.slug().is_none() => "Mods need a loader, and this instance has none.".into(),
+                (0, 0) => "No mods yet.".into(),
+                (0, n) => format!("{n} mods get added on the first start."),
+                (all, 0) => format!("{on} of {all} on"),
+                (all, n) => format!("{on} of {all} on, {n} more on the next start"),
+            };
+            let me2 = me.clone();
+            me.on_ui(move |ui| {
+                if *me2.editing.lock().unwrap() != id {
+                    return;
+                }
+                let old = ui.get_edit_mods();
+                let same = old.row_count() == rows.len() && old.iter().zip(&rows).all(|(a, b)| a.file == b.file);
+                if same {
+                    for (i, r) in rows.into_iter().enumerate() {
+                        old.set_row_data(i, r);
+                    }
+                } else {
+                    ui.set_edit_mods(model(rows));
+                }
+                ui.set_edit_mods_note(note.into());
+            });
+        });
+    }
+
+    // Playing
+
+    fn play(self: &Shared, id: &str, deep: bool) {
+        if !deep && auth::needed(&self.store) {
+            self.on_ui(|ui| {
+                ui.set_settings_tab(0);
+                ui.invoke_show(3);
+            });
+            if self.signing.lock().unwrap().is_none() {
+                self.sign_in();
+            }
+            return;
+        }
+        if let Some((other, _)) = &*self.busy.lock().unwrap() {
+            let name = self.store.get(other).map(|i| i.name).unwrap_or_default();
+            return self.tell(
+                format!("{name} is still being set up. Wait for it or cancel it first."),
+                false,
+                Action::None,
+            );
+        }
+        if game::is_running(&self.store, id) {
+            return self.refresh(false);
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        *self.busy.lock().unwrap() = Some((id.into(), stop.clone()));
+        let (me, id) = (self.clone(), id.to_string());
+        let shown: SharedString = id.as_str().into();
+        self.on_ui(move |ui| {
+            ui.set_notice("".into());
+            ui.set_busy_part(0.0);
+            ui.set_busy_text("Checking files".into());
+            ui.set_busy_id(shown);
+        });
+        thread::spawn(move || {
+            let result = me.run(&id, stop, deep);
+            me.idle();
+            match result {
+                Ok(true) => me.tell("Every file is in order.", false, Action::None),
+                Ok(false) => {}
+                Err(e) if e == CANCELLED => {}
+                Err(e) => me.tell(e, true, Action::Play(id.clone())),
+            }
+            me.refresh(false);
+            me.list_mods();
+        });
+    }
+
+    fn idle(&self) {
+        *self.busy.lock().unwrap() = None;
+        self.on_ui(|ui| ui.set_busy_id("".into()));
+    }
+
+    fn progress(&self) -> Box<dyn Fn(&str, f32) + Send> {
+        let (ui, last) = (self.ui.clone(), Mutex::new((String::new(), -1.0f32)));
+        Box::new(move |text, part| {
+            let mut last = last.lock().unwrap();
+            // The window only needs to hear about changes it can show.
+            if last.0 == text && (last.1 - part).abs() < 0.004 {
+                return;
+            }
+            *last = (text.into(), part);
+            let text: SharedString = text.into();
+            let _ = ui.upgrade_in_event_loop(move |ui| {
+                ui.set_busy_text(text);
+                ui.set_busy_part(part);
+            });
+        })
+    }
+
+    /// Prepares and starts a game, then stays until it closes. With `deep`, only checks its files.
+    fn run(self: &Shared, id: &str, stop: Arc<AtomicBool>, deep: bool) -> Res<bool> {
+        let task = Task { stop, deep, report: self.progress() };
+        let since;
+        let mut child = {
+            let _turn = loop {
+                if let Ok(turn) = self.work.try_lock() {
+                    break turn;
+                }
+                task.say("Waiting for mods")?;
+                thread::sleep(Duration::from_millis(100));
+            };
+            let ready = game::prepare(&self.store, &task, id)?;
+            if deep {
+                return Ok(true);
+            }
+            (task.report)("Starting", 1.0);
+            since = SystemTime::now();
+            game::start(&self.store, id, &ready)?
+        };
+        let name = self.store.get(id)?.name;
+        self.store.played(id, &name)?;
+        self.refresh(true);
+        self.games.fetch_add(1, Relaxed);
+        let began = Instant::now();
+        let mut seen = false;
+        let mut stopped = false;
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                break status;
+            }
+            if !seen && !stopped && task.check().is_err() {
+                stopped = true;
+                let _ = child.kill();
+            }
+            if !seen && (win::has_window(child.id()) || began.elapsed() > Duration::from_secs(180)) {
+                seen = true;
+                self.idle();
+                self.refresh(false);
+                self.game_opened();
+            }
+            thread::sleep(Duration::from_millis(if seen { 500 } else { 100 }));
+        };
+        let left = self.games.fetch_sub(1, Relaxed) - 1;
+        log::write(&format!("{id} ended with {status} after {} s", began.elapsed().as_secs()));
+        if stopped {
+            return Err(CANCELLED.into());
+        }
+        let end = Ended { code: status.code().unwrap_or(-1), pid: child.id(), since, opened: seen };
+        let finding = crash::examine(&self.store, id, &end);
+        if left == 0 && self.store.settings().show_after || finding.is_some() {
+            self.on_ui(|ui| reveal(&ui));
+        }
+        if let Some(f) = finding {
+            self.show_crash(id, &name, f);
+        }
+        Ok(false)
+    }
+
+    fn show_crash(&self, id: &str, name: &str, f: Finding) {
+        log::write(&format!("{id}: {} {} See {}", f.what, f.advice, f.file.display()));
+        let title = format!("{name} stopped");
+        let fix = match &f.fix {
+            Fix::None => String::new(),
+            Fix::TurnOff { name, .. } => format!("Turn off {}", name.chars().take(24).collect::<String>()),
+            Fix::MoreMemory => "Give it 2 GB more".into(),
+            Fix::CheckFiles => "Check every file".into(),
+            Fix::TurnOn { name, .. } => format!("Turn on {}", name.chars().take(24).collect::<String>()),
+            Fix::FindMod(_) => "Find it".into(),
+        };
+        let (what, advice) = (f.what.clone(), f.advice.clone());
+        *self.crash.lock().unwrap() = Some((id.into(), f));
+        self.on_ui(move |ui| {
+            ui.set_crash_title(title.into());
+            ui.set_crash_what(log::clean(&what).into());
+            ui.set_crash_advice(advice.into());
+            ui.set_crash_fix(fix.into());
+            ui.set_crashed(true);
+        });
+    }
+
+    fn fix_crash(self: &Shared) {
+        let Some((id, finding)) = self.crash.lock().unwrap().clone() else { return };
+        self.on_ui(|ui| ui.set_crashed(false));
+        match finding.fix {
+            Fix::None => {}
+            Fix::TurnOff { file, name } => self.switch(&id, &file, &name, false),
+            Fix::TurnOn { file, name } => self.switch(&id, &file, &name, true),
+            Fix::MoreMemory => {
+                let (settings, count) = (self.store.settings(), mods::jars(&self.store, &id).len());
+                let most = win::total_ram_mb() / 4 * 3;
+                let more =
+                    |i: &mut store::Instance| i.memory_mb = Some((game::memory(i, &settings, count) + 2048).min(most));
+                if let Some(i) = self.check(self.store.update(&id, more)) {
+                    let gb = i.memory_mb.unwrap_or_default() as f32 / 1024.0;
+                    self.tell(format!("{} can use {gb:.1} GB now.", i.name), false, Action::Play(id));
+                }
+            }
+            Fix::CheckFiles => self.play(&id, true),
+            Fix::FindMod(name) => {
+                *self.target.lock().unwrap() = id;
+                *self.query.lock().unwrap() = name.clone();
+                self.on_ui(move |ui| {
+                    ui.set_find_text(name.into());
+                    ui.invoke_show(2);
+                });
+            }
+        }
+    }
+
+    fn switch(self: &Shared, id: &str, file: &str, name: &str, on: bool) {
+        if self.check(mods::toggle(&self.store, id, file, on)).is_some() {
+            self.tell(format!("{name} is {} now.", if on { "on" } else { "off" }), false, Action::Play(id.into()));
+            self.list_mods();
+        }
+    }
+
+    fn copy_report(&self, id: &str) {
+        let finding = self.crash.lock().unwrap().clone().filter(|(i, _)| i == id).map(|(_, f)| f);
+        if self.check(win::copy(&crash::report(&self.store, id, finding.as_ref()))).is_some() {
+            self.tell("Copied. Your name and login are left out.", false, Action::None);
+        }
+    }
+
+    /// Shows the end of the newest game log, if it changed since the last look.
+    fn show_log(self: &Shared, problems: bool) {
+        let id = self.editing.lock().unwrap().clone();
+        let own = self.store.game_dir(&id).join("logs/latest.log");
+        let path = if own.is_file() { own } else { game::log_path(&self.store, &id) };
+        let now = (id, std::fs::metadata(&path).map_or(0, |m| m.len()), problems);
+        if std::mem::replace(&mut *self.shown.lock().unwrap(), now.clone()) == now {
+            return;
+        }
+        let me = self.clone();
+        thread::spawn(move || {
+            let text = log::clean(&log::tail(&path, 400_000));
+            let mut level = 0;
+            let mut lines: Vec<LogLine> = vec![];
+            for l in text.lines().filter(|l| !l.trim().is_empty()) {
+                // Lines without a level belong to the one above, like the rest of an error.
+                level = match () {
+                    _ if l.contains("/ERROR]") || l.contains("/FATAL]") => 2,
+                    _ if l.contains("/WARN]") => 1,
+                    _ if l.contains("/INFO]") || l.contains("/DEBUG]") => 0,
+                    _ => level,
+                };
+                if !problems || level > 0 {
+                    lines.push(LogLine { text: l.replace('\t', "    ").into(), level });
+                }
+            }
+            let lines = lines.split_off(lines.len().saturating_sub(300));
+            me.on_ui(move |ui| {
+                ui.set_log_note(match (lines.is_empty(), problems, now.1) {
+                    (true, _, 0) => "Nothing here yet. The log appears once this has been played.".into(),
+                    (true, true, _) => "No problems in the last run.".into(),
+                    _ => "".into(),
+                });
+                ui.set_log_lines(model(lines));
+            });
+        });
+    }
+
+    pub fn tell_crash(&self) {
+        self.tell("Strata closed unexpectedly last time.", true, Action::LauncherLog);
+    }
+
+    fn game_opened(&self) {
+        match self.store.settings().on_start {
+            0 => {
+                let _ = slint::quit_event_loop();
+            }
+            1 => self.on_ui(|ui| {
+                let _ = ui.hide();
+                slint::Timer::single_shot(Duration::from_secs(1), win::give_back_memory);
+            }),
+            _ => {}
+        }
+    }
+
+    fn other(self: &Shared, id: &str) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let gone = ui.get_worlds().row_data(ui.get_open_world() as usize).is_some_and(|w| w.gone);
+        if gone { self.forget_gone() } else { self.edit(id, true) }
+    }
+    /// The player has been told about these, so they leave the history.
+    fn forget_gone(&self) {
+        if let Next::Missing { gone, .. } = next_to_play(&self.store.recents(), |id| self.store.exists(id)) {
+            let ids: Vec<_> = gone.into_iter().map(|r| r.id).collect();
+            self.check(self.store.forget(&ids));
+        }
+        self.refresh(true);
+    }
+
+    // Finding mods
+
+    fn show_targets(self: &Shared) {
+        let mut all: Vec<(String, String)> = PRESETS.iter().map(|p| (p.id.into(), p.name.into())).collect();
+        let own = self.store.instances().into_iter().filter(|(_, i)| i.loader.slug().is_some());
+        all.splice(0..0, own.map(|(id, i)| (id, i.name)));
+        let mut target = self.target.lock().unwrap();
+        if !all.iter().any(|(id, _)| *id == *target) {
+            let last = self.store.recents().into_iter().map(|r| r.id).find(|r| all.iter().any(|(id, _)| id == r));
+            *target = last.unwrap_or_else(|| PRESETS[0].id.into());
+        }
+        let at = all.iter().position(|(id, _)| *id == *target).map_or(-1, |i| i as i32);
+        let (ids, names): (Vec<_>, Vec<_>) = all.into_iter().unzip();
+        *self.targets.lock().unwrap() = ids;
+        self.on_ui(move |ui| {
+            ui.set_find_targets(model(names.iter().map(|n| n.to_shared_string()).collect()));
+            ui.set_find_target(at);
+        });
+    }
+
+    fn find(self: &Shared, query: Option<String>, more: bool) {
+        let turn = self.search.fetch_add(1, Relaxed) + 1;
+        let query = match query {
+            Some(q) => {
+                *self.query.lock().unwrap() = q.clone();
+                q
+            }
+            None => self.query.lock().unwrap().clone(),
+        };
+        let (me, id) = (self.clone(), self.target.lock().unwrap().clone());
+        let offset = match (more, self.ui.upgrade()) {
+            (true, Some(ui)) => ui.get_found().row_count(),
+            _ => 0,
+        };
+        self.on_ui(|ui| ui.set_finding(true));
+        thread::spawn(move || {
+            let result = me.store.get(&id).and_then(|i| mods::search(&i, &query, offset));
+            let have = mods::identify(&me.store, &id).map(|i| i.mods).unwrap_or_default();
+            let busy = me.installing.lock().unwrap().clone();
+            let me2 = me.clone();
+            me.on_ui(move |ui| {
+                // A newer search has started since.
+                if me2.search.load(Relaxed) != turn {
+                    return;
+                }
+                ui.set_finding(false);
+                let old: Vec<FoundRow> = if more { ui.get_found().iter().collect() } else { vec![] };
+                match result {
+                    Ok((found, total)) => {
+                        let new = found.into_iter().map(|f| FoundRow {
+                            state: match () {
+                                _ if have.contains_key(&f.project) => 2,
+                                _ if busy.contains(&(id.clone(), f.project.clone())) => 1,
+                                _ => 0,
+                            },
+                            project: f.project.into(),
+                            name: f.title.into(),
+                            text: f.text.into(),
+                        });
+                        let all: Vec<_> = old.into_iter().chain(new).collect();
+                        ui.set_find_more(all.len() < total && total > offset);
+                        ui.set_find_note(if all.is_empty() { "Nothing matches that.".into() } else { "".into() });
+                        ui.set_found(model(all));
+                    }
+                    Err(e) => {
+                        ui.set_find_more(false);
+                        ui.set_found(model(old));
+                        ui.set_find_note(e.into());
+                    }
+                }
+            });
+        });
+    }
+
+    fn mark(&self, project: &str, state: i32) {
+        let project = project.to_string();
+        self.on_ui(move |ui| {
+            let found = ui.get_found();
+            for (i, mut row) in found.iter().enumerate().filter(|(_, r)| r.project == project).collect::<Vec<_>>() {
+                row.state = state;
+                found.set_row_data(i, row);
+            }
+        });
+    }
+
+    fn install(self: &Shared, project: &str) {
+        let (me, id, project) = (self.clone(), self.target.lock().unwrap().clone(), project.to_string());
+        self.installing.lock().unwrap().push((id.clone(), project.clone()));
+        self.mark(&project, 1);
+        thread::spawn(move || {
+            let result = {
+                let _turn = me.work.lock().unwrap();
+                let task = Task { stop: Arc::default(), deep: false, report: Box::new(|_, _| {}) };
+                mods::install(&me.store, &task, &id, &project, false)
+            };
+            me.installing.lock().unwrap().retain(|(i, p)| (i, p) != (&id, &project));
+            let done = matches!(result, Ok(true));
+            // The list may show another instance by now.
+            if *me.target.lock().unwrap() == id {
+                me.mark(&project, if done { 2 } else { 0 });
+            }
+            match result {
+                Ok(true) => {}
+                Ok(false) => me.tell("That mod has no version for this instance.", true, Action::None),
+                Err(e) => me.tell(e, true, Action::None),
+            }
+        });
+    }
+
+    // New instances
+
+    fn start_create(self: &Shared) {
+        let me = self.clone();
+        self.on_ui(|ui| {
+            ui.set_new_problem("".into());
+            ui.set_new_loader(0);
+            ui.set_new_start(0);
+            ui.set_creating(true);
+        });
+        thread::spawn(move || match game::versions(&me.store) {
+            Ok(all) => {
+                let at = all.iter().position(|v| v == PRESETS[0].version).unwrap_or(0);
+                *me.versions.lock().unwrap() = all.clone();
+                me.on_ui(move |ui| {
+                    ui.set_versions(model(all.iter().map(|v| v.to_shared_string()).collect()));
+                    ui.set_new_version(at as i32);
+                    ui.invoke_version_picked();
+                });
+            }
+            Err(e) => me.on_ui(move |ui| ui.set_new_problem(e.into())),
+        });
+    }
+
+    fn picked_version(&self, ui: &App) -> Option<String> {
+        self.versions.lock().unwrap().get(ui.get_new_version() as usize).cloned()
+    }
+
+    fn check_loaders(self: &Shared) {
+        let Some(version) = self.ui.upgrade().and_then(|ui| self.picked_version(&ui)) else { return };
+        let me = self.clone();
+        thread::spawn(move || {
+            let able = game::loaders(&me.store, &version);
+            let me2 = me.clone();
+            me.on_ui(move |ui| {
+                if me2.picked_version(&ui).as_ref() != Some(&version) {
+                    return;
+                }
+                match able {
+                    Ok(able) => {
+                        if !able[ui.get_new_loader() as usize] {
+                            ui.set_new_loader(able.iter().position(|a| *a).unwrap_or(3) as i32);
+                        }
+                        ui.set_able(model(able.to_vec()));
+                        ui.set_new_problem("".into());
+                    }
+                    Err(e) => ui.set_new_problem(e.into()),
+                }
+            });
+        });
+    }
+
+    fn create(self: &Shared, name: &str) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let Some(version) = self.picked_version(&ui) else {
+            return ui.set_new_problem("The list of versions hasn't loaded yet.".into());
+        };
+        let loader = Loader::ALL[ui.get_new_loader().clamp(0, 3) as usize];
+        let speed = ui.get_new_start() == 0 && matches!(loader, Loader::Fabric | Loader::NeoForge);
+        let name = if name.trim().is_empty() { "My instance" } else { name };
+        match self.store.create(name, &version, loader, if speed { &SPEED } else { &[] }) {
+            Ok(_) => {
+                ui.set_creating(false);
+                self.refresh(false);
+            }
+            Err(e) => ui.set_new_problem(e.into()),
+        }
+    }
+
+    // Account
+
+    pub fn place_file(&self) -> std::path::PathBuf {
+        self.store.home.join("window.json")
+    }
+
+    fn show_account(&self) {
+        let (ready, account) = (auth::available(), auth::load(&self.store));
+        let skin = auth::skin(&self.store);
+        self.on_ui(move |ui| {
+            ui.set_can_sign_in(ready);
+            let name = account.filter(|_| ready).map(|a| a.name).unwrap_or_default();
+            let face = slint::Image::load_from_path(&skin).ok().filter(|_| !name.is_empty());
+            ui.set_has_face(face.is_some());
+            ui.set_face(face.unwrap_or_default());
+            ui.set_player(name.into());
+        });
+    }
+
+    fn sign_in(self: &Shared) {
+        let stop = Arc::new(AtomicBool::new(false));
+        if self.signing.lock().unwrap().replace(stop.clone()).is_some_and(|old| !old.swap(true, Relaxed)) {
+            log::write(&"Sign-in: started over");
+        }
+        self.on_ui(|ui| ui.set_signing_in(true));
+        let me = self.clone();
+        thread::spawn(move || {
+            let task = Task { stop: stop.clone(), deep: false, report: Box::new(|_, _| {}) };
+            let result = auth::sign_in(&me.store, &task, win::browse);
+            // A newer attempt has taken over the page by now.
+            let mut signing = me.signing.lock().unwrap();
+            if !signing.as_ref().is_some_and(|s| Arc::ptr_eq(s, &stop)) {
+                return;
+            }
+            *signing = None;
+            drop(signing);
+            me.show_account();
+            me.on_ui(|ui| ui.set_signing_in(false));
+            match result {
+                Ok(a) => {
+                    me.on_ui(|ui| reveal(&ui));
+                    me.tell(format!("Welcome, {}.", a.name), false, Action::None);
+                    me.refresh(false);
+                }
+                Err(e) if e == CANCELLED => {}
+                Err(e) => {
+                    me.on_ui(|ui| reveal(&ui));
+                    me.tell(e, true, Action::None);
+                }
+            }
+        });
+    }
+
+    // Settings
+
+    fn load_settings(&self, ui: &App) {
+        let s = self.store.settings();
+        let most = (win::total_ram_mb() as f32 / 1024.0 * 0.75).floor().max(2.0);
+        ui.set_most_memory(most);
+        ui.set_on_start(s.on_start.min(2).into());
+        ui.set_show_after(s.show_after);
+        ui.set_dim(s.dim.into());
+        ui.set_scale(s.scale.into());
+        ui.set_window_mode(s.window.min(2).into());
+        ui.set_own_memory(s.memory_mb != 0);
+        ui.set_memory(if s.memory_mb == 0 { 4.0f32.min(most) } else { s.memory_mb as f32 / 1024.0 });
+        ui.set_collector(s.collector.min(2).into());
+        ui.set_high_priority(s.high_priority);
+        ui.global::<Look>().set_motion(s.animations);
+        ui.global::<Look>().set_square(s.square);
+    }
+
+    fn save_settings(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let look = ui.global::<Look>();
+        self.check(self.store.save_settings(&Settings {
+            memory_mb: if ui.get_own_memory() { (ui.get_memory() * 1024.0) as u32 } else { 0 },
+            collector: ui.get_collector() as u8,
+            high_priority: ui.get_high_priority(),
+            window: ui.get_window_mode() as u8,
+            on_start: ui.get_on_start() as u8,
+            show_after: ui.get_show_after(),
+            animations: look.get_motion(),
+            dim: ui.get_dim() as u8,
+            square: look.get_square(),
+            scale: ui.get_scale() as u8,
+        }));
+    }
+
+    fn edited<R>(&self, f: impl FnOnce(&str) -> Res<R>) -> Option<R> {
+        let id = self.editing.lock().unwrap().clone();
+        self.check(f(&id))
+    }
+}
+
+/// Shows the window again, in front.
+pub fn reveal(ui: &App) {
+    let _ = ui.show();
+    ui.window().set_minimized(false);
+    ui.window().with_winit_window(|w| w.focus_window());
+    dress(ui);
+}
+
+pub fn apply_scale(ui: &App) {
+    let window = ui.window();
+    let Some(screen) = window.with_winit_window(|w| w.scale_factor() as f32) else { return };
+    let size = window.size();
+    let scale_factor = screen * ui.get_scale() / 100.0;
+    if (window.scale_factor() - scale_factor).abs() > 0.001 {
+        window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor });
+        window.dispatch_event(slint::platform::WindowEvent::Resized { size: size.to_logical(scale_factor) });
+    }
+}
+
+pub fn connect(ui: &App, me: &Shared) {
+    // Every callback gets its own handle to the launcher.
+    macro_rules! on {
+        ($name:ident, |$me:ident $(, $arg:ident)*| $body:expr) => {{
+            let $me = me.clone();
+            ui.$name(move |$($arg),*| { $body; });
+        }};
+    }
+    me.load_settings(ui);
+    ui.set_version(env!("CARGO_PKG_VERSION").into());
+    ui.set_data_folder(me.store.home.to_string_lossy().replace('/', "\\").into());
+
+    on!(on_play, |me, id| {
+        let ui = me.ui.unwrap();
+        let gone = ui.get_page() == 0 && ui.get_worlds().row_data(ui.get_open_world() as usize).is_some_and(|w| w.gone);
+        if gone {
+            me.forget_gone();
+        }
+        if !id.is_empty() {
+            me.play(&id, false);
+        }
+    });
+    on!(on_cancel, |me| if let Some((_, stop)) = &*me.busy.lock().unwrap() {
+        stop.store(true, Relaxed)
+    });
+    on!(on_other, |me, id| me.other(&id));
+    on!(on_edit, |me, id| me.edit(&id, true));
+    on!(on_page_shown, |me, page| match page {
+        0 | 1 => me.refresh(false),
+        2 => {
+            me.show_targets();
+            me.find(None, false);
+        }
+        _ => {}
+    });
+    on!(on_open_folder, |me, id| {
+        let dir = me.store.game_dir(&id);
+        let made = std::fs::create_dir_all(&dir).map_err(|e| e.to_string());
+        me.check(made.and_then(|_| win::open(&dir)))
+    });
+    on!(on_open_mods_folder, |me, id| {
+        let dir = me.store.game_dir(&id).join("mods");
+        let made = std::fs::create_dir_all(&dir).map_err(|e| e.to_string());
+        me.check(made.and_then(|_| win::open(&dir)))
+    });
+    on!(on_open_data, |me| me.check(win::open(&me.store.home)));
+    on!(on_open_link, |me, url| me.check(win::browse(&url)));
+
+    on!(on_rename, |me, name| {
+        me.edited(|id| me.store.rename(id, &name));
+        let id = me.editing.lock().unwrap().clone();
+        me.edit(&id, false)
+    });
+    on!(on_edit_memory_changed, |me| {
+        let ui = me.ui.unwrap();
+        let mb = ui.get_edit_own_memory().then_some((ui.get_edit_memory() * 1024.0) as u32);
+        me.edited(|id| me.store.update(id, |i| i.memory_mb = mb))
+    });
+    on!(on_toggle_mod, |me, file, on| {
+        me.edited(|id| mods::toggle(&me.store, id, &file, on));
+        me.list_mods()
+    });
+    on!(on_remove_mod, |me, file| {
+        me.edited(|id| {
+            let jar = mods::jars(&me.store, id).into_iter().find(|j| j.file == file.as_str());
+            mods::remove(&me.store, id, &jar.unwrap_or(Jar { file: file.to_string(), on: true }))
+        });
+        me.list_mods()
+    });
+    on!(on_add_mods, |me| {
+        *me.target.lock().unwrap() = me.editing.lock().unwrap().clone();
+        me.ui.unwrap().invoke_show(2)
+    });
+    on!(on_newest_loader, |me| {
+        me.edited(|id| me.store.update(id, |i| i.loader_version.clear()));
+        let id = me.editing.lock().unwrap().clone();
+        me.edit(&id, false);
+        me.tell("The next start uses the newest version.", false, Action::None)
+    });
+    on!(on_check_files, |me| {
+        let id = me.editing.lock().unwrap().clone();
+        me.play(&id, true)
+    });
+    on!(on_copy, |me| {
+        let me = me.clone();
+        let id = me.editing.lock().unwrap().clone();
+        me.tell("Copying.", false, Action::None);
+        thread::spawn(move || {
+            if let Some(new) = me.check(me.store.copy(&id)) {
+                let name = me.store.get(&new).map(|i| i.name).unwrap_or_default();
+                me.tell(format!("Made {name}."), false, Action::None);
+                me.refresh(false);
+                me.edit(&new, true);
+            }
+        })
+    });
+    on!(on_restore_mods, |me| {
+        me.edited(|id| me.store.update(id, |i| i.starter.clear()));
+        me.tell("Removed mods come back on the next start.", false, Action::None);
+        me.list_mods()
+    });
+    on!(on_ask_delete, |me| {
+        let ui = me.ui.unwrap();
+        let (id, name) = (me.editing.lock().unwrap().clone(), ui.get_edit_name());
+        let (title, yes) = match ui.get_edit_preset() {
+            true => (format!("Start {name} over?"), "Start over"),
+            false => (format!("Delete {name}?"), "Delete"),
+        };
+        *me.doomed.lock().unwrap() = Some(id);
+        ui.set_ask_title(title.into());
+        ui.set_ask_text(
+            "Its worlds, mods and settings move to the Recycle Bin. You can put them back from there.".into(),
+        );
+        ui.set_ask_yes(yes.into());
+        ui.set_asking(true)
+    });
+    on!(on_answered, |me, yes| {
+        let ui = me.ui.unwrap();
+        ui.set_asking(false);
+        let doomed = me.doomed.lock().unwrap().take();
+        if let (true, Some(id)) = (yes, doomed) {
+            if game::is_running(&me.store, &id) {
+                me.tell("Close the game first.", true, Action::None);
+            } else if me.check(me.store.remove(&id)).is_some() {
+                let preset = ui.get_edit_preset();
+                me.refresh(false);
+                if preset {
+                    me.edit(&id, false);
+                } else {
+                    ui.invoke_show(1);
+                }
+            }
+        }
+    });
+
+    on!(on_search, |me, text| me.find(Some(text.into()), false));
+    on!(on_more, |me| me.find(None, true));
+    on!(on_target_picked, |me| {
+        let at = me.ui.unwrap().get_find_target() as usize;
+        if let Some(id) = me.targets.lock().unwrap().get(at) {
+            *me.target.lock().unwrap() = id.clone();
+        }
+        me.find(None, false)
+    });
+    on!(on_install, |me, project| me.install(&project));
+    on!(on_start_create, |me| me.start_create());
+    on!(on_version_picked, |me| me.check_loaders());
+    on!(on_create, |me, name| me.create(&name));
+    on!(on_save_settings, |me| me.save_settings());
+    on!(on_scale_changed, |me| apply_scale(&me.ui.unwrap()));
+    on!(on_notice_clicked, |me| {
+        me.ui.unwrap().set_notice("".into());
+        let action = me.action.lock().unwrap().clone();
+        match action {
+            Action::None => {}
+            Action::Play(id) => me.play(&id, false),
+            Action::LauncherLog => {
+                me.check(win::open(&log::folder(&me.store)));
+            }
+        }
+    });
+
+    on!(on_fix_crash, |me| me.fix_crash());
+    on!(on_open_crash, |me| if let Some((_, f)) = &*me.crash.lock().unwrap() {
+        me.check(win::open(&f.file));
+    });
+    on!(on_copy_crash, |me| {
+        let id = me.crash.lock().unwrap().as_ref().map(|c| c.0.clone());
+        if let Some(id) = id {
+            me.copy_report(&id);
+        }
+    });
+    on!(on_copy_report, |me| {
+        let id = me.editing.lock().unwrap().clone();
+        me.copy_report(&id)
+    });
+    on!(on_show_log, |me, problems| me.show_log(problems));
+    on!(on_open_logs, |me| {
+        let id = me.editing.lock().unwrap().clone();
+        me.check(win::open(&me.store.game_dir(&id).join("logs")))
+    });
+    on!(on_open_launcher_logs, |me| me.check(win::open(&log::folder(&me.store))));
+
+    on!(on_minimize, |me| frame::minimize(&me.ui.unwrap()));
+    on!(on_maximize, |me| frame::maximize_or_restore(&me.ui.unwrap()));
+    on!(on_sign_in, |me| me.sign_in());
+    on!(on_stop_sign_in, |me| if let Some(stop) = &*me.signing.lock().unwrap() {
+        stop.store(true, Relaxed)
+    });
+    on!(on_sign_out, |me| {
+        me.check(auth::sign_out(&me.store));
+        me.show_account();
+        me.refresh(false)
+    });
+    // Alt+F4 and the taskbar's Close end the program too, not just its window.
+    let weak = ui.as_weak();
+    ui.window().on_close_requested(move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.invoke_quit();
+        }
+        slint::CloseRequestResponse::KeepWindowShown
+    });
+    me.show_account();
+    on!(on_quit, |me| {
+        if let Some((_, stop)) = &*me.busy.lock().unwrap() {
+            stop.store(true, Relaxed);
+        }
+        if let Some(stop) = &*me.signing.lock().unwrap() {
+            stop.store(true, Relaxed);
+        }
+        let _ = slint::quit_event_loop();
+    });
+}
+
+/// Finishing touches that need the real window, which only exists a moment after it was asked for.
+pub fn dress(ui: &App) {
+    use slint::winit_030::winit::platform::windows::{CornerPreference, WindowExtWindows};
+    frame::attach(ui);
+    let found = ui.window().with_winit_window(|w| {
+        w.set_undecorated_shadow(true);
+        w.set_corner_preference(CornerPreference::Round);
+    });
+    let weak = ui.as_weak();
+    let later = move |ms, f: fn(&App)| {
+        slint::Timer::single_shot(Duration::from_millis(ms), move || {
+            if let Some(ui) = weak.upgrade().filter(|ui| ui.window().is_visible()) {
+                f(&ui);
+            }
+        });
+    };
+    if found.is_none() {
+        return later(20, dress);
+    }
+    apply_scale(ui);
+    // Windows reports the screen's own scale once more while the window opens.
+    later(150, apply_scale);
+}

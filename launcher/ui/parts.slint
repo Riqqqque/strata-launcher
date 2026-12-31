@@ -1,0 +1,499 @@
+// Controls shared by every page.
+import "../assets/Onest-400.ttf";
+import "../assets/Onest-600.ttf";
+import "../assets/Onest-700.ttf";
+
+export global Look {
+    in-out property <bool> motion: true;
+    in-out property <bool> square: false;
+    out property <color> text: #ffffff;
+    out property <color> dim: #ffffffb8;
+    out property <color> ink: #14171c;
+    out property <color> line: #ffffff1a;
+    out property <color> fill: #ffffff14;
+    out property <color> fill2: #ffffff24;
+    out property <color> fill3: #ffffff3d;
+    out property <color> accent: #cfe4f7;
+    out property <color> panel: #1c2027;
+    out property <color> alert: #d63c2e;
+    public pure function r(size: length) -> length { square ? min(size, 3px) : size }
+    public pure function t(time: duration) -> duration { motion ? time : 0ms }
+}
+
+// Fast at the start, soft at the end.
+export global Ease {
+    out property <easing> soft: cubic-bezier(0.22, 0.9, 0.3, 1);
+}
+
+export global Icons {
+    out property <string> plus: "M9 3v12M3 9h12";
+    out property <string> back: "M11 4 6 9l5 5";
+    out property <string> down: "M5 7l4 4 4-4";
+    out property <string> close: "M4.5 4.500 13.500 13.500M13.500 4.500 4.500 13.500";
+    out property <string> min: "M4 9h10";
+    out property <string> max: "M5 5h8v8h-8z";
+    out property <string> restore: "M4.5 6.500h7v7h-7zM7 6.500V4.500h6.500v6.500h-2";
+    out property <string> folder: "M2.500 14V4.500h4.500l1.700 2h6.800V14z";
+    out property <string> bin: "M3.500 5h11M7 5V3h4v2M5 5l.7 10h6.600L13 5";
+}
+
+export component Icon inherits Path {
+    in property <string> shape;
+    in property <color> tint: Look.text;
+    width: 18px;
+    height: 18px;
+    viewbox-width: 18;
+    viewbox-height: 18;
+    commands: shape;
+    stroke: tint;
+    stroke-width: 1.6px;
+    stroke-line-cap: round;
+}
+
+// Anything that can be pressed: mouse, Tab and Enter or Space, screen readers.
+export component Press inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <length> ring: 2px;
+    out property <bool> hover: touch.has-hover && root.enabled;
+    out property <bool> down: touch.pressed;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    keys := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    @children
+    if keys.has-focus: Rectangle {
+        x: -root.ring - 1px;
+        y: self.x;
+        width: parent.width - 2 * self.x;
+        height: parent.height - 2 * self.y;
+        border-width: 2px;
+        border-color: Look.accent;
+        border-radius: root.border-radius + root.ring + 1px;
+    }
+}
+
+export component Button inherits Press {
+    in property <string> text;
+    in property <string> icon;
+    in property <length> pad: 14px;
+    in property <bool> danger;
+    label: text;
+    height: 37px;
+    horizontal-stretch: 0;
+    min-width: row.min-width;
+    border-radius: Look.r(9px);
+    background: self.down ? Look.fill3 : self.hover ? (danger ? Look.alert : Look.fill3) : Look.fill2;
+    opacity: self.enabled ? 1 : 0.45;
+    animate background, opacity { duration: Look.t(200ms); }
+    row := HorizontalLayout {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        spacing: 8px;
+        alignment: center;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon { shape: root.icon; width: 16px; height: 16px; }
+        }
+        Text { text: root.text; font-weight: 600; vertical-alignment: center; accessible-role: none; }
+    }
+}
+
+export component IconButton inherits Press {
+    in property <string> icon;
+    in property <length> size: 37px;
+    in property <bool> quiet;
+    in property <bool> danger;
+    // Hovered in a way only Windows knows about.
+    in property <bool> lit;
+    property <bool> bright: self.hover || lit;
+    width: size;
+    height: size;
+    border-radius: Look.r(9px);
+    background: bright ? (danger ? Look.alert : Look.fill3) : quiet ? transparent : Look.fill2;
+    animate background { duration: Look.t(200ms); }
+    Icon { shape: root.icon; tint: root.quiet && !root.bright ? Look.dim : Look.text; }
+}
+
+// The white main button. It fills as work moves along.
+export component Go inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> busy;
+    in property <float> progress;
+    in property <length> size: 46px;
+    callback clicked;
+    height: size;
+    horizontal-stretch: 0;
+    min-width: max(row.min-width, busy ? 236px : 0px);
+    animate min-width { duration: Look.t(380ms); easing: Ease.soft; }
+    press := Press {
+        label: root.text;
+        enabled: root.enabled && !root.busy;
+        y: self.hover && !self.down ? -1px : 0px;
+        height: root.size;
+        width: root.width;
+        border-radius: Look.r(11px);
+        background: root.enabled || root.busy ? #ffffff : #ffffff80;
+        drop-shadow-color: self.hover ? #00000055 : #00000000;
+        drop-shadow-blur: 22px;
+        drop-shadow-offset-y: 8px;
+        animate y { duration: Look.t(250ms); easing: Ease.soft; }
+        animate drop-shadow-color { duration: Look.t(250ms); }
+        clicked => { root.clicked(); }
+        if root.busy: Rectangle {
+            clip: true;
+            border-radius: parent.border-radius;
+            Rectangle {
+                x: 0px;
+                width: parent.width * root.progress;
+                background: Look.accent;
+                animate width { duration: Look.t(260ms); easing: ease-out; }
+            }
+        }
+        row := HorizontalLayout {
+            padding-left: root.size > 42px ? 32px : 20px;
+            padding-right: self.padding-left;
+            alignment: center;
+            Text {
+                text: root.text;
+                color: Look.ink;
+                font-size: root.size > 42px ? 15px : 14px;
+                font-weight: 700;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+export component Switch inherits Press {
+    in property <bool> on;
+    width: 38px;
+    height: 22px;
+    border-radius: Look.r(11px);
+    background: on ? #ffffff : #ffffff33;
+    animate background { duration: Look.t(220ms); }
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    Rectangle {
+        x: root.on ? parent.width - self.width - 3px : 3px;
+        width: root.down ? 20px : 16px;
+        height: 16px;
+        border-radius: Look.r(8px);
+        background: root.on ? Look.ink : #ffffff;
+        animate x { duration: Look.t(300ms); easing: Ease.soft; }
+        animate width, background { duration: Look.t(200ms); }
+    }
+}
+
+export component Choice inherits Rectangle {
+    in property <[string]> options;
+    in property <[bool]> able;
+    in property <int> current;
+    // The least width of one option.
+    in property <length> cell;
+    in property <length> pad: 11px;
+    callback picked(int);
+    height: 36px;
+    horizontal-stretch: 0;
+    border-radius: Look.r(9px);
+    background: Look.fill;
+    accessible-role: tab-list;
+    HorizontalLayout {
+        padding: 3px;
+        for name[i] in root.options: Press {
+            property <bool> able: root.able.length <= i || root.able[i];
+            label: name;
+            enabled: able;
+            horizontal-stretch: 1;
+            min-width: root.cell;
+            border-radius: Look.r(7px);
+            background: i == root.current ? #ffffff : #ffffff00;
+            animate background { duration: Look.t(220ms); }
+            accessible-role: tab;
+            accessible-item-selected: i == root.current;
+            clicked => { root.picked(i); }
+            HorizontalLayout {
+                padding-left: root.pad;
+                padding-right: root.pad;
+                Text {
+                    text: name;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    color: i == root.current ? Look.ink : able ? Look.dim : #ffffff48;
+                    animate color { duration: Look.t(220ms); }
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+}
+
+export component Range inherits Rectangle {
+    in property <string> label;
+    in property <float> low;
+    in property <float> high;
+    in property <float> step: 1;
+    in property <string> shown;
+    in-out property <float> value;
+    callback moved;
+    callback released;
+    property <float> part: (clamp(value, low, high) - low) / (high - low);
+    width: 186px;
+    height: 22px;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: root.low;
+    accessible-value-maximum: root.high;
+    accessible-value-step: root.step;
+    accessible-action-increment => { root.go(root.value + root.step); root.released(); }
+    accessible-action-decrement => { root.go(root.value - root.step); root.released(); }
+    function go(to: float) {
+        root.value = clamp(round(to / root.step) * root.step, root.low, root.high);
+        root.moved();
+    }
+    keys := FocusScope {
+        focus-on-click: false;
+        width: 116px;
+        x: 0px;
+        key-pressed(e) => {
+            if (e.text == Key.RightArrow || e.text == Key.UpArrow) { root.go(root.value + root.step); root.released(); return accept; }
+            if (e.text == Key.LeftArrow || e.text == Key.DownArrow) { root.go(root.value - root.step); root.released(); return accept; }
+            reject
+        }
+    }
+    track := Rectangle {
+        x: 0px;
+        width: 116px;
+        height: 4px;
+        border-radius: Look.r(2px);
+        background: #ffffff30;
+        Rectangle { x: 0px; width: parent.width * root.part; border-radius: parent.border-radius; background: #ffffff; }
+    }
+    Rectangle {
+        x: (track.width - self.width) * root.part;
+        width: touch.has-hover || touch.pressed || keys.has-focus ? 18px : 15px;
+        height: self.width;
+        border-radius: Look.r(self.width / 2);
+        background: keys.has-focus ? Look.accent : #ffffff;
+        animate width { duration: Look.t(200ms); easing: Ease.soft; }
+    }
+    touch := TouchArea {
+        x: 0px;
+        width: track.width;
+        mouse-cursor: pointer;
+        moved => { if (self.pressed) { root.go(root.low + (root.high - root.low) * clamp(self.mouse-x / self.width, 0, 1)); } }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                root.go(root.low + (root.high - root.low) * clamp(self.mouse-x / self.width, 0, 1));
+            }
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) { root.released(); }
+        }
+    }
+    Text {
+        x: parent.width - self.width;
+        width: 60px;
+        text: root.shown;
+        color: Look.dim;
+        horizontal-alignment: right;
+    }
+}
+
+export component Field inherits Rectangle {
+    in property <string> hint;
+    in property <string> label: hint;
+    in property <int> limit: 0;
+    in-out property <string> text <=> input.text;
+    out property <bool> has-text-focus <=> input.has-focus;
+    callback edited;
+    callback accepted;
+    public function take-focus() { input.focus(); input.select-all(); }
+    height: 40px;
+    border-radius: Look.r(9px);
+    background: Look.fill;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Look.accent : Look.line;
+    TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus(); } }
+    Rectangle {
+        x: 13px;
+        width: parent.width - 26px;
+        clip: true;
+        Text { x: 0px; text: root.hint; color: #ffffff8c; visible: input.text == ""; accessible-role: none; }
+        input := TextInput {
+            x: 0px;
+            width: parent.width;
+            single-line: true;
+            color: Look.text;
+            selection-background-color: Look.accent;
+            selection-foreground-color: Look.ink;
+            text-cursor-width: 1.5px;
+            vertical-alignment: center;
+            accessible-role: text-input;
+            accessible-label: root.label;
+            edited => {
+                if (root.limit > 0 && self.text.character-count > root.limit) { self.undo(); }
+                root.edited();
+            }
+            accepted => { root.accepted(); }
+        }
+    }
+}
+
+// Scrolling with a thin bar that only shows when there is more to see.
+export component Scroll inherits Rectangle {
+    in property <length> gap: 0px;
+    // Stay at the end when more is added, unless the player scrolled up.
+    in property <bool> follow;
+    property <bool> at-end: true;
+    clip: true;
+    flick := Flickable {
+        width: root.width - 14px;
+        x: 0px;
+        interactive: false;
+        content-height: max(inner.preferred-height, self.height);
+        content-width: self.width;
+        inner := VerticalLayout {
+            width: root.width - 14px;
+            alignment: start;
+            spacing: root.gap;
+            @children
+        }
+    }
+    property <length> room: flick.content-height - flick.height;
+    changed room => { if (root.follow && root.at-end) { flick.content-y = min(0px, -root.room); } }
+    property <length> seen: flick.content-y;
+    changed seen => { root.at-end = flick.content-y <= -root.room + 30px; }
+    bar := Rectangle {
+        visible: root.room > 1px;
+        x: parent.width - 6px;
+        y: root.room > 0px ? (parent.height - self.height) * clamp(-flick.content-y / root.room, 0, 1) : 0px;
+        width: 5px;
+        height: max(36px, parent.height * (flick.height / max(flick.content-height, 1px)));
+        border-radius: Look.r(2.5px);
+        background: drag.has-hover || drag.pressed ? #ffffff70 : #ffffff38;
+        drag := TouchArea {
+            x: -5px;
+            width: 14px;
+            moved => {
+                if (self.pressed) {
+                    flick.content-y = clamp(
+                        flick.content-y - (self.mouse-y - self.pressed-y) * (root.room / max(root.height - bar.height, 1px)),
+                        -root.room, 0px);
+                }
+            }
+        }
+    }
+}
+
+// One line of a list or of the settings: text on the left, a control on the right.
+export component Row inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    in property <bool> last;
+    in property <int> n;
+    in property <bool> faded;
+    property <bool> shown;
+    init => { shown = true; }
+    height: 55px;
+    opacity: shown || !Look.motion ? 1 : 0;
+    animate opacity { duration: Look.t(320ms); delay: Look.t(min(n, 12) * 28ms); }
+    if !last: Rectangle { y: parent.height - 1px; height: 1px; background: Look.line; }
+    HorizontalLayout {
+        y: root.shown || !Look.motion ? 0px : 12px;
+        animate y { duration: Look.t(460ms); delay: Look.t(min(root.n, 12) * 28ms); easing: Ease.soft; }
+        height: parent.height;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            opacity: root.faded ? 0.5 : 1;
+            animate opacity { duration: Look.t(200ms); }
+            Text { text: root.title; font-weight: 600; overflow: elide; }
+            if root.note != "": Text { text: root.note; font-size: 12.5px; color: Look.dim; overflow: elide; }
+        }
+        HorizontalLayout {
+            horizontal-stretch: 0;
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout { spacing: 8px; @children }
+            }
+        }
+    }
+}
+
+// A button that opens a list to choose from.
+export component Dropdown inherits Press {
+    in property <[string]> options;
+    in property <int> current: -1;
+    in property <string> empty: "Choose";
+    in property <length> list-width: self.width;
+    property <string> text: current >= 0 && current < options.length ? options[current] : empty;
+    callback picked(int);
+    height: 37px;
+    horizontal-stretch: 0;
+    min-width: row.min-width;
+    border-radius: Look.r(9px);
+    background: self.hover ? Look.fill3 : Look.fill2;
+    animate background { duration: Look.t(200ms); }
+    accessible-role: combobox;
+    accessible-value: root.text;
+    row := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text { text: root.text; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; accessible-role: none; }
+        VerticalLayout { alignment: center; Icon { shape: Icons.down; tint: Look.dim; } }
+    }
+    clicked => { menu.show(); }
+    menu := PopupWindow {
+        y: root.height + 6px;
+        width: max(root.width, root.list-width);
+        height: min(root.options.length * 34px + 12px, 250px);
+        Rectangle {
+            background: #262b33;
+            border-radius: Look.r(11px);
+            border-width: 1px;
+            border-color: Look.line;
+            Scroll {
+                x: 6px;
+                y: 6px;
+                width: parent.width - 10px;
+                height: parent.height - 12px;
+                for name[i] in root.options: Press {
+                    label: name;
+                    height: 34px;
+                    ring: -3px;
+                    border-radius: Look.r(7px);
+                    background: self.hover ? Look.fill2 : i == root.current ? Look.fill : transparent;
+                    clicked => { root.picked(i); menu.close(); }
+                    Text {
+                        x: 11px;
+                        width: parent.width - 22px;
+                        text: name;
+                        font-weight: i == root.current ? 700 : 400;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+    }
+}
