@@ -363,15 +363,8 @@ pub fn current(store: &Store, task: &Task) -> Res<Option<Account>> {
     }
     task.say("Signing in")?;
     let tokens = s.microsoft(&[("grant_type", "refresh_token"), ("refresh_token", &a.refresh)]);
-    match tokens.and_then(|t| s.finish(store, t)) {
-        Ok(new) => Ok(Some(new)),
-        // Without a connection the game still opens your own worlds.
-        Err(e) if e.starts_with("Couldn't reach") => {
-            log::write(&format!("Playing with the saved sign-in: {e}"));
-            Ok(Some(a))
-        }
-        Err(e) => Err(e),
-    }
+    // No way around this: the account has to be confirmed again before the game starts.
+    tokens.and_then(|t| s.finish(store, t)).map(Some)
 }
 
 #[cfg(test)]
