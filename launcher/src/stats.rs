@@ -93,6 +93,9 @@ pub fn forget(store: &Store, id: &str) -> Res<()> {
 }
 /// Counts the session that is over, up to `until`.
 pub fn end(store: &Store, id: &str, until: u64, crashed: bool) -> Res<()> {
+    if let Err(e) = crate::controls::learn(store, id) {
+        crate::log::write(&format!("{id}: the player's settings weren't taken over: {e}"));
+    }
     let (day, second) = win::today();
     let local = |at: u64| (u64::from(day) * 86400 + u64::from(second)).saturating_sub(now().saturating_sub(at));
     let seconds = change(store, |a| {

@@ -1,7 +1,8 @@
 import { Look, Ease, Icons, Icon, Press, Button, IconButton, Go, Switch, Choice, Range, Amount, Field, Scroll, Row, Badge, Dropdown, Rise, Art, Page, Heading, Dialog, Label, Picture } from "parts.slint";
 import { Shelf, Menu, Home, Extra, Tile, Crumb, MenuItem, FileRow, Shot, ShelfView, Held, MenuView, HomeArt, HomeView, NameDialog, ArtDialog, ImportDialog, ExportView, Answers, Welcome, WelcomeDialog } from "shelf.slint";
 import { Stats, Sheet, Fact, Day, Most, SheetView, MostPlayed } from "stats.slint";
-export { Look, Amount, Icons, Welcome, Stats, Sheet, Fact, Day, Most, Shelf, Menu, Home, Extra, Tile, Crumb, MenuItem, FileRow, Shot }
+import { ServersView, AddServer, Servers, ServerRow } from "servers.slint";
+export { Servers, ServerRow, Look, Amount, Icons, Welcome, Stats, Sheet, Fact, Day, Most, Shelf, Menu, Home, Extra, Tile, Crumb, MenuItem, FileRow, Shot }
 
 // One of the presets.
 export struct World {
@@ -214,9 +215,9 @@ export component App inherits Window {
     min-width: 900px;
     min-height: 620px;
 
-    // 0 Presets, 1 Instances, 2 finding mods or packs, 3 Settings, 4 one instance, 5 Home, 6 exporting
+    // 0 Presets, 1 Instances, 2 finding mods or packs, 3 Settings, 4 one instance, 5 Home, 6 exporting, 7 Servers
     in-out property <int> page: 5;
-    // The tab the player came from: 0, 1 or 5.
+    // The tab the player came from: 0, 1, 5 or 7.
     in-out property <int> base: 5;
     in-out property <int> open-world: 0;
     in property <[World]> worlds;
@@ -257,6 +258,11 @@ export component App inherits Window {
     callback remove-pack(int, string);
     callback add-kind(int);
     in-out property <int> start-page;
+    in-out property <bool> same-options: true;
+    in property <string> controls-note;
+    callback choose-controls(length, length);
+    in-out property <bool> edit-own-options;
+    callback edit-options-changed;
     in-out property <int> first-platform;
     in property <string> curse-note;
     callback set-curse-key(string);
@@ -376,7 +382,7 @@ export component App inherits Window {
     callback quit;
 
     public function show(to: int) {
-        if (to == 0 || to == 1 || to == 5) { root.base = to; }
+        if (to == 0 || to == 1 || to == 5 || to == 7) { root.base = to; }
         root.page = to;
         Menu.on = false;
         keys.focus();
@@ -388,7 +394,7 @@ export component App inherits Window {
     // The picture behind everything is the one of the tab the player came from.
     property <bool> home-behind: base == 5;
     // From left to right: each tab, and what opens from it right after it.
-    pure function spot(tab: int) -> int { tab == 5 ? 0 : tab == 0 ? 10 : tab == 1 ? 20 : 30 }
+    pure function spot(tab: int) -> int { tab == 5 ? 0 : tab == 0 ? 10 : tab == 1 ? 20 : tab == 7 ? 30 : 40 }
     property <int> at: page == 4 ? spot(base) + 2 : page == 2 ? spot(base) + 3 : page == 6 ? spot(base) + 4 : spot(page);
 
     forward-focus: keys;
@@ -401,6 +407,7 @@ export component App inherits Window {
                 else if (Extra.naming) { Extra.naming = false; }
                 else if (Extra.choosing) { Extra.choosing = false; }
                 else if (Extra.importing) { Extra.import-cancel(); }
+                else if (Servers.adding) { Servers.adding = false; }
                 else if (root.asking) { root.answered(false); }
                 else if (root.creating) { root.creating = false; }
                 else if ((root.page == 2 && root.find-kind != 3) || root.page == 6) { root.show(4); }
@@ -504,11 +511,11 @@ export component App inherits Window {
             width: tabs.preferred-width;
             height: 34px;
             property <int> tab: root.page == 3 ? 3 : root.base;
-            property <int> current: tab == 5 ? 0 : tab == 0 ? 1 : tab == 1 ? 2 : 3;
-            property <length> left: current == 0 ? 0px : current == 1 ? b0.width : current == 2 ? b0.width + b1.width : b0.width + b1.width + b2.width;
+            property <int> current: tab == 5 ? 0 : tab == 0 ? 1 : tab == 1 ? 2 : tab == 7 ? 3 : 4;
+            property <length> left: current == 0 ? 0px : current == 1 ? b0.width : current == 2 ? b0.width + b1.width : current == 3 ? b0.width + b1.width + b2.width : b0.width + b1.width + b2.width + bs.width;
             Rectangle {
                 x: nav.left;
-                width: nav.current == 0 ? b0.width : nav.current == 1 ? b1.width : nav.current == 2 ? b2.width : b3.width;
+                width: nav.current == 0 ? b0.width : nav.current == 1 ? b1.width : nav.current == 2 ? b2.width : nav.current == 3 ? bs.width : b3.width;
                 border-radius: Look.r(9px);
                 background: Look.fill2;
                 animate x, width { duration: Look.t(380ms); easing: Ease.soft; }
@@ -517,7 +524,8 @@ export component App inherits Window {
                 b0 := NavTab { text: "Home"; on: nav.current == 0; clicked => { root.show(5); } }
                 b1 := NavTab { text: "Presets"; on: nav.current == 1; clicked => { root.show(0); } }
                 b2 := NavTab { text: "Instances"; on: nav.current == 2; clicked => { root.show(1); } }
-                b3 := NavTab { text: "Settings"; on: nav.current == 3; clicked => { root.show(3); } }
+                bs := NavTab { text: "Servers"; on: nav.current == 3; clicked => { root.show(7); } }
+                b3 := NavTab { text: "Settings"; on: nav.current == 4; clicked => { root.show(3); } }
             }
         }
     }
@@ -529,6 +537,13 @@ export component App inherits Window {
         width: root.width;
         height: root.height - 62px;
         if instances-page.alive: ShelfView { busy-id: root.busy-id; busy-text: root.busy-text; busy-part: root.busy-part; }
+    }
+    servers-page := Page {
+        place: 30;
+        current: root.at;
+        width: root.width;
+        height: root.height - 62px;
+        if servers-page.alive: ServersView { on: servers-page.on; busy-id: root.busy-id; busy-text: root.busy-text; busy-part: root.busy-part; cancel => { root.cancel(); } }
     }
     HomeView { on: root.page == 5; busy-id: root.busy-id; busy-text: root.busy-text; busy-part: root.busy-part; y: 62px; height: root.height - 62px; }
     export-page := Page {
@@ -879,6 +894,16 @@ export component App inherits Window {
                     released => { root.edit-memory-changed(); }
                 }
             }
+            if root.same-options: Row {
+                n: 2;
+                title: "Use my shared Minecraft settings";
+                note: "Off lets this one keep its own keys, sound and video";
+                Switch {
+                    label: "Use my shared Minecraft settings";
+                    on: !root.edit-own-options;
+                    clicked => { root.edit-own-options = !root.edit-own-options; root.edit-options-changed(); }
+                }
+            }
             if root.edit-loader != "": Row {
                 n: 3;
                 title: root.edit-loader;
@@ -956,7 +981,7 @@ export component App inherits Window {
 
     // Settings
     settings-page := Page {
-        place: 30;
+        place: 40;
         current: root.at;
         width: root.width;
         height: root.height - 62px;
@@ -1069,6 +1094,20 @@ export component App inherits Window {
             if root.settings-tab == 4: VerticalLayout {
                 Row {
                     n: 1;
+                    title: "Same settings in every game";
+                    note: root.same-options ? root.controls-note : "Each instance has its own keys, sound and video";
+                    if root.same-options: Button { text: "Take from"; clicked => { root.choose-controls(self.absolute-position.x + self.width - 230px, self.absolute-position.y + self.height + 6px); } }
+                    VerticalLayout {
+                        alignment: center;
+                        Switch {
+                            label: "Same settings in every game";
+                            on: root.same-options;
+                            clicked => { root.same-options = !root.same-options; root.save-settings(); }
+                        }
+                    }
+                }
+                Row {
+                    n: 1;
                     title: "Window";
                     note: "How games open";
                     Choice { options: ["Normal", "Large", "Full screen"]; current: root.window-mode; picked(i) => { root.window-mode = i; root.save-settings(); } }
@@ -1152,7 +1191,7 @@ export component App inherits Window {
     }
 
     // Shortcuts work again as soon as a question is answered.
-    property <bool> typing: Extra.naming || Extra.importing || root.creating;
+    property <bool> typing: Extra.naming || Extra.importing || root.creating || Servers.adding;
     changed typing => { if (!self.typing) { keys.focus(); } }
 
     // Messages. Good news leaves by itself, problems stay until dismissed.
@@ -1356,6 +1395,7 @@ export component App inherits Window {
         }
     }
 
+    AddServer { }
     NameDialog { }
     ArtDialog { }
     ImportDialog { }

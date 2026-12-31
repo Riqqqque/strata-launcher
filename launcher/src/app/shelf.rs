@@ -31,7 +31,7 @@ pub struct Shown {
     page: Option<Page>,
     held: String,
     drop: Option<Drop>,
-    menu: String,
+    pub(super) menu: String,
     naming: Option<Naming>,
     drawing: String,
     /// The one picked on the home screen instead of the last one played.
@@ -57,7 +57,7 @@ pub struct Packing {
     turn: u64,
 }
 
-fn plural(n: usize, what: &str) -> String {
+pub(super) fn plural(n: usize, what: &str) -> String {
     format!("{} {what}{}", stats::number(n as u64), if n == 1 { "" } else { "s" })
 }
 fn facts(all: &[(String, Instance)]) -> Vec<Facts> {
@@ -628,7 +628,7 @@ impl Launcher {
         self.shelf.lock().unwrap().menu = id;
         self.swap_menu(&ui, "Go back to", items, Some((x, y)));
     }
-    fn swap_menu(&self, ui: &App, title: &str, items: Vec<MenuItem>, at: Option<(f32, f32)>) {
+    pub(super) fn swap_menu(&self, ui: &App, title: &str, items: Vec<MenuItem>, at: Option<(f32, f32)>) {
         let menu = ui.global::<Menu>();
         menu.set_title(title.into());
         menu.set_items(model(items));
@@ -698,6 +698,12 @@ impl Launcher {
         }
         if let Some(n) = what.strip_prefix("setup:").and_then(|n| n.parse::<usize>().ok()) {
             return self.go_back(&id, setups::earlier(&self.store, &id).get(n).cloned());
+        }
+        if let Some(with) = what.strip_prefix("with:") {
+            return self.chose_with(&id, with);
+        }
+        if let Some(n) = what.strip_prefix("take:").and_then(|n| n.parse::<usize>().ok()) {
+            return self.take_settings(n);
         }
         if let Some(to) = what.strip_prefix("to:") {
             return self.move_to(&id, to);

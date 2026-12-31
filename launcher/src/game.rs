@@ -427,6 +427,8 @@ pub fn memory(inst: &Instance, settings: &Settings, mods: usize) -> u32 {
     inst.memory_mb.or(Some(settings.memory_mb).filter(|m| *m != 0)).unwrap_or_else(auto)
 }
 
+pub const NEEDS_ACCOUNT: &str = "Joining a server needs a signed-in account.";
+
 /// Everything needed to start the game.
 pub struct Ready {
     exe: PathBuf,
@@ -450,7 +452,26 @@ pub fn is_running(store: &Store, id: &str) -> bool {
     log.is_file() && open_log(&log, false).is_err_and(|e| e.raw_os_error() == Some(32))
 }
 
-pub fn prepare(store: &Store, task: &Task, id: &str) -> Res<Ready> {
+/// The number a version gives its own files, from inside its jar. Old ones don't say.
+fn data_version(jar: &Path) -> Option<u64> {
+    let mut zip = open_zip(jar).ok()?;
+    let v: Value = serde_json::from_reader(zip.by_name("version.json").ok()?).ok()?;
+    v["world_version"].as_u64()
+}
+
+/// How a version is told to join a server right away.
+fn joins(base: &Value, server: &str) -> Res<Vec<String>> {
+    if base["arguments"]["game"].to_string().contains("quickPlayMultiplayer") {
+        crate::servers::split(server)?;
+        return Ok(vec!["--quickPlayMultiplayer".into(), server.trim().into()]);
+    }
+    // Before 1.20 it takes the address as it is, without looking for a note in the DNS.
+    let (host, port) = crate::servers::target(server)?;
+    Ok(vec!["--server".into(), host, "--port".into(), port.to_string()])
+}
+
+/// With `server`, the game joins that one as soon as it is open.
+pub fn prepare(store: &Store, task: &Task, id: &str, server: Option<&str>) -> Res<Ready> {
     let settings = store.settings();
     task.say("Checking files")?;
     let mut inst = store.get(id)?;
@@ -544,6 +565,16 @@ pub fn prepare(store: &Store, task: &Task, id: &str) -> Res<Ready> {
     }
     mods::add_starters(store, task, id)?;
     crate::defaults::write(store, id, &store.get(id)?)?;
+    if !task.deep
+        && let Err(e) = crate::controls::give(store, id, data_version(&client))
+    {
+        // The game is still worth starting with the settings it has.
+        crate::log::write(&format!("{id}: the player's settings weren't put in: {e}"));
+    }
+
+    if server.is_some() {
+        crate::controls::straight(store, id, data_version(&client))?;
+    }
 
     let dir = store.game_dir(id);
     fs::create_dir_all(dir.join("logs")).map_err(|e| format!("Couldn't create the game folder: {e}"))?;
@@ -553,6 +584,9 @@ pub fn prepare(store: &Store, task: &Task, id: &str) -> Res<Ready> {
     // A build without its own app ID only runs Mojang's official demo.
     let account = if task.deep { None } else { auth::current(store, task)? };
     let demo = account.is_none();
+    if demo && server.is_some() && !cfg!(feature = "drive") {
+        return Err(NEEDS_ACCOUNT.into());
+    }
     let account = account.unwrap_or_else(auth::Account::nobody);
     let (mut jvm, mut game) = (vec![], vec![]);
     if base["arguments"].is_object() {
@@ -586,6 +620,9 @@ pub fn prepare(store: &Store, task: &Task, id: &str) -> Res<Ready> {
         1 => game.extend(["--width", "1280", "--height", "720"].map(String::from)),
         2 => game.push("--fullscreen".into()),
         _ => {}
+    }
+    if let Some(server) = server {
+        game.extend(joins(&base, server)?);
     }
     let main = child["mainClass"].as_str().ok_or("The version file doesn't say how to start.")?.to_string();
     let show = |p: &Path| p.to_string_lossy().replace('/', "\\");
@@ -649,6 +686,9 @@ pub fn start(store: &Store, id: &str, r: &Ready) -> Res<Child> {
     crate::log::write(&format!("Starting {id}: {} {}", r.exe.display(), shown.collect::<Vec<_>>().join(" ")));
     #[cfg(feature = "drive")]
     mute(&r.dir).map_err(fail)?;
+    if let Err(e) = crate::controls::seen(store, id) {
+        crate::log::write(&format!("{id}: {e}"));
+    }
     let log = open_log(&log_path(store, id), true).map_err(|e| match e.raw_os_error() {
         Some(32) => "It's already running.".into(),
         _ => fail(e),
@@ -685,6 +725,14 @@ mod tests {
         let demo = json!([{"action":"allow","features":{"is_demo_user":true}}]);
         assert!(allowed(&demo, true) && !allowed(&demo, false));
         assert!(!allowed(&json!([{"action":"allow","features":{"has_custom_resolution":true}}]), true));
+    }
+    #[test]
+    fn every_version_is_told_about_a_server_in_its_own_way() {
+        let new =
+            json!({"arguments":{"game":[{"rules":[],"value":["--quickPlayMultiplayer","${quickPlayMultiplayer}"]}]}});
+        assert_eq!(joins(&new, " play.example.com ").unwrap(), ["--quickPlayMultiplayer", "play.example.com"]);
+        assert_eq!(joins(&json!({}), "10.0.0.1:99").unwrap(), ["--server", "10.0.0.1", "--port", "99"]);
+        assert!(joins(&new, "--demo").is_err() && joins(&json!({}), "a b").is_err());
     }
     #[test]
     fn maven_names() {

@@ -29,6 +29,11 @@ const FILES: [(&str, &str, &[u8]); 16] = [
     file!("survival", "survival.txt", "options.txt"),
 ];
 
+/// The server list a preset starts with.
+pub fn servers(id: &str) -> Option<&'static [u8]> {
+    FILES.iter().find(|f| f.0 == id && f.1 == "servers.dat").map(|f| f.2)
+}
+
 pub fn write(store: &Store, id: &str, inst: &Instance) -> Res<()> {
     if inst.prepared >= NOW || !FILES.iter().any(|f| f.0 == id) {
         return Ok(());

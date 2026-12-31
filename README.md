@@ -6,6 +6,8 @@ A fast, open source Minecraft launcher. It works on Windows with Fabric, NeoForg
 
 - Four presets with their mods and settings ready: PvP, SkyBlock, Bed Wars and Survival.
 - Your own instances, in folders and sections that you drag around, with your own artwork. Every move can be undone.
+- All your servers on one page, with players and ping. Click one, and the right instance starts and joins it.
+- Keys, mouse, sound and video settings that follow you into every instance, also between old and new versions.
 - Mods, resource packs, shaders and modpacks from Modrinth and CurseForge.
 - Modpacks: open and make packs for Modrinth, CurseForge and Prism, or a full copy of an instance.
 - Mod updates only when you ask, and a way back to the mods that worked before.

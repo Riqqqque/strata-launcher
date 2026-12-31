@@ -1,0 +1,216 @@
+// Every server from every instance, and joining one in a single click.
+import { Look, Ease, Icons, Icon, Press, Button, IconButton, Go, Field, Scroll, Heading, Dialog, Dropdown, Picture, Rise } from "parts.slint";
+
+export struct ServerRow {
+    address: string,
+    name: string,
+    letter: string,
+    says: string,
+    players: string,
+    ping: string,
+    // 0 still asking, 1 to 4 bars, -1 no answer
+    bars: int,
+    icon: image,
+    has-icon: bool,
+    with-id: string,
+    with: string,
+    tag: string,
+    art: int,
+    own: image,
+    has-own: bool,
+    running: bool,
+    joined: string,
+}
+
+export global Servers {
+    in property <[ServerRow]> rows;
+    in property <string> note;
+    in-out property <string> query;
+    in property <bool> asking;
+    // The one that is being joined
+    in property <string> joining;
+    callback searched(string);
+    callback refresh;
+    callback join(string);
+    callback choose(string, length, length);
+    callback start-add;
+
+    in-out property <bool> adding;
+    in property <[string]> places;
+    in-out property <int> place;
+    in-out property <string> problem;
+    callback add(string, string);
+}
+
+component Bars inherits Rectangle {
+    in property <int> level;
+    width: 19px;
+    height: 14px;
+    for n in 4: Rectangle {
+        x: n * 5px;
+        width: 3.5px;
+        height: 5px + n * 3px;
+        y: parent.height - self.height;
+        border-radius: Look.r(1px);
+        background: root.level > n ? Look.text : Look.fill3;
+        animate background { duration: Look.t(260ms); }
+    }
+}
+
+component ServerCard inherits Rectangle {
+    in property <ServerRow> s;
+    in property <bool> joining;
+    in property <bool> blocked;
+    in property <string> busy-text;
+    in property <float> busy-part;
+    height: 92px;
+    border-radius: Look.r(14px);
+    background: over.has-hover ? #ffffff1c : Look.fill;
+    animate background { duration: Look.t(200ms); }
+    over := TouchArea { double-clicked => { if (!root.blocked && !s.running) { Servers.join(s.address); } } }
+    HorizontalLayout {
+        padding: 14px;
+        padding-right: 18px;
+        spacing: 16px;
+        Rectangle {
+            width: 64px;
+            border-radius: Look.r(11px);
+            clip: true;
+            background: Look.fill2;
+            if s.has-icon: Image { width: 100%; height: 100%; source: s.icon; image-rendering: pixelated; accessible-role: none; }
+            if !s.has-icon: Text { text: s.letter; font-size: 26px; font-weight: 700; color: Look.dim; accessible-role: none; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 3px;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 9px;
+                Text { text: s.name; font-size: 16px; font-weight: 700; overflow: elide; }
+                VerticalLayout { alignment: end; padding-bottom: 1px; Text { text: s.name == s.address ? "" : s.address; font-size: 12.5px; color: Look.dim; overflow: elide; } }
+            }
+            Text { text: s.says; color: Look.dim; overflow: elide; min-width: 60px; }
+        }
+        VerticalLayout {
+            alignment: center;
+            width: 146px;
+            spacing: 5px;
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Text { text: s.ping; font-size: 12.5px; color: s.bars < 0 ? #ff9d92 : Look.dim; }
+                if s.bars >= 0: VerticalLayout { alignment: center; Bars { level: s.bars; } }
+            }
+            Text { text: s.players; font-weight: 600; horizontal-alignment: right; }
+        }
+        VerticalLayout {
+            alignment: center;
+            with := Press {
+                width: 188px;
+                height: 46px;
+                label: "Joins with " + s.with + ". Change it.";
+                border-radius: Look.r(10px);
+                background: self.hover ? Look.fill3 : Look.fill2;
+                animate background { duration: Look.t(180ms); }
+                clicked => { Servers.choose(s.address, self.absolute-position.x, self.absolute-position.y + self.height + 6px); }
+                HorizontalLayout {
+                    padding: 6px;
+                    padding-right: 10px;
+                    spacing: 9px;
+                    Rectangle {
+                        width: 44px;
+                        border-radius: Look.r(6px);
+                        clip: true;
+                        Picture { small: true; art: s.art; own: s.own; has-own: s.has-own; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text { text: s.with; font-weight: 600; font-size: 13px; overflow: elide; accessible-role: none; }
+                        Text { text: s.tag; font-size: 11.5px; color: Look.dim; overflow: elide; accessible-role: none; }
+                    }
+                    VerticalLayout { alignment: center; Icon { shape: Icons.down; tint: Look.dim; } }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Go {
+                size: 46px;
+                text: root.joining ? root.busy-text : s.running ? "Running" : "Join";
+                busy: root.joining;
+                progress: root.busy-part;
+                enabled: !root.blocked && !s.running;
+                clicked => { Servers.join(s.address); }
+            }
+        }
+    }
+}
+
+export component ServersView inherits Rectangle {
+    in property <bool> on;
+    in property <string> busy-id;
+    in property <string> busy-text;
+    in property <float> busy-part;
+    callback cancel;
+
+    HorizontalLayout {
+        x: 20px;
+        y: 8px;
+        width: parent.width - 40px;
+        height: 37px;
+        spacing: 8px;
+        Heading { text: "Servers"; vertical-alignment: center; horizontal-stretch: 1; }
+        if root.busy-id != "" && Servers.joining != "": Button { text: "Cancel"; height: 37px; clicked => { root.cancel(); } }
+        Button { text: Servers.asking ? "Asking" : "Refresh"; height: 37px; enabled: !Servers.asking; clicked => { Servers.refresh(); } }
+        Field { width: 190px; height: 37px; hint: "Search servers"; text <=> Servers.query; edited => { Servers.searched(self.text); } }
+        Go { size: 37px; text: "Add"; clicked => { Servers.start-add(); } }
+    }
+    Text { x: 20px; y: 52px; text: Servers.note; color: Look.dim; font-size: 12.5px; }
+    Scroll {
+        x: 20px;
+        y: 80px;
+        width: parent.width - 26px;
+        height: parent.height - self.y - 8px;
+        gap: 9px;
+        for s[i] in Servers.rows: Rise {
+            on: root.on;
+            n: min(i, 8);
+            ServerCard {
+                s: s;
+                joining: Servers.joining == s.address && root.busy-id != "";
+                blocked: root.busy-id != "";
+                busy-text: root.busy-text;
+                busy-part: root.busy-part;
+            }
+        }
+    }
+}
+
+export component AddServer inherits Dialog {
+    on: Servers.adding;
+    title: "Add a server";
+    dismissed => { Servers.adding = false; }
+    changed on => { if (self.on) { address.text = ""; name.text = ""; address.take-focus(); } }
+    VerticalLayout {
+        padding-top: 14px;
+        spacing: 8px;
+        address := Field { hint: "Address, like play.example.com"; limit: 255; accepted => { Servers.add(name.text, self.text); } }
+        name := Field { hint: "Name, if you like"; limit: 60; accepted => { Servers.add(self.text, address.text); } }
+        HorizontalLayout {
+            padding-top: 6px;
+            spacing: 10px;
+            Text { text: "Join it with"; vertical-alignment: center; horizontal-stretch: 1; }
+            Dropdown { label: "Join it with"; options: Servers.places; current: Servers.place; list-width: 220px; picked(i) => { Servers.place = i; } }
+        }
+        if Servers.problem != "": Text { text: Servers.problem; color: #ff9d92; font-weight: 600; wrap: word-wrap; }
+    }
+    HorizontalLayout {
+        padding-top: 20px;
+        spacing: 8px;
+        alignment: end;
+        VerticalLayout { alignment: center; Button { text: "Cancel"; height: 40px; clicked => { Servers.adding = false; } } }
+        Go { size: 40px; text: "Add"; clicked => { Servers.add(name.text, address.text); } }
+    }
+}

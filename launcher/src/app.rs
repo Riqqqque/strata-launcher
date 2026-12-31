@@ -24,6 +24,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod servers;
 mod shelf;
 
 /// What the button in the message at the bottom does.
@@ -67,6 +68,7 @@ pub struct Launcher {
     shown: Mutex<(String, u64, bool)>,
     shelf: Mutex<shelf::Shown>,
     packing: Mutex<shelf::Packing>,
+    servers: Mutex<servers::Listed>,
     /// What could be updated, and in which instance.
     updates: Mutex<(String, Vec<mods::Update>)>,
 }
@@ -97,6 +99,7 @@ impl Launcher {
         Arc::new(Self {
             shelf: Mutex::new(shelf::Shown::new(&store)),
             packing: Mutex::default(),
+            servers: Mutex::default(),
             updates: Mutex::default(),
             store,
             ui: ui.as_weak(),
@@ -198,6 +201,7 @@ impl Launcher {
             ui.set_edit_running(edit_running);
         });
         self.refresh_shelf(reopen);
+        self.draw_servers();
     }
 
     /// Loads an instance into its page. `show` also opens the page: 0 Mods, 1 Packs, 2 Options, 3 Stats, 4 Logs.
@@ -220,6 +224,7 @@ impl Launcher {
             ui.set_edit_moddable(inst.loader.moddable());
             ui.set_edit_own_memory(inst.memory_mb.is_some());
             ui.set_edit_memory(shown as f32 / 1024.0);
+            ui.set_edit_own_options(inst.own_options);
             if ui.get_edit_id() != id {
                 ui.set_edit_mods(model(vec![]));
                 ui.set_edit_mods_note("".into());
@@ -357,6 +362,10 @@ impl Launcher {
     // Playing
 
     fn play(self: &Shared, id: &str, deep: bool) {
+        self.play_on(id, deep, None);
+    }
+    /// With `server`, the game joins it as soon as it is open.
+    fn play_on(self: &Shared, id: &str, deep: bool, server: Option<String>) {
         if !deep && auth::needed(&self.store) {
             self.on_ui(|ui| {
                 ui.set_settings_tab(0);
@@ -376,7 +385,7 @@ impl Launcher {
         let stop = self.claim(id, "Checking files");
         let (me, id) = (self.clone(), id.to_string());
         thread::spawn(move || {
-            let result = me.run(&id, stop, deep);
+            let result = me.run(&id, stop, deep, server.as_deref());
             me.idle();
             match result {
                 Ok(true) => me.tell("Every file is in order.", false, Action::None),
@@ -419,7 +428,10 @@ impl Launcher {
 
     fn idle(&self) {
         *self.busy.lock().unwrap() = None;
-        self.on_ui(|ui| ui.set_busy_id("".into()));
+        self.on_ui(|ui| {
+            ui.set_busy_id("".into());
+            ui.global::<crate::Servers>().set_joining("".into());
+        });
     }
 
     fn progress(&self) -> Report {
@@ -443,7 +455,7 @@ impl Launcher {
     }
 
     /// Prepares and starts a game, then stays until it closes. With `deep`, only checks its files.
-    fn run(self: &Shared, id: &str, stop: Arc<AtomicBool>, deep: bool) -> Res<bool> {
+    fn run(self: &Shared, id: &str, stop: Arc<AtomicBool>, deep: bool, server: Option<&str>) -> Res<bool> {
         let task = Task { stop, deep, report: self.progress() };
         let since;
         let mut child = {
@@ -454,7 +466,7 @@ impl Launcher {
                 task.say("Waiting for mods")?;
                 thread::sleep(Duration::from_millis(100));
             };
-            let ready = game::prepare(&self.store, &task, id)?;
+            let ready = game::prepare(&self.store, &task, id, server)?;
             if deep {
                 return Ok(true);
             }
@@ -465,6 +477,9 @@ impl Launcher {
         let name = self.store.get(id)?.name;
         self.store.played(id, &name)?;
         self.check(stats::begin(&self.store, id));
+        if let Some(server) = server {
+            self.check(crate::servers::joined(&self.store, server));
+        }
         self.refresh(true);
         self.games.fetch_add(1, Relaxed);
         let began = Instant::now();
@@ -978,6 +993,7 @@ impl Launcher {
         ui.set_memory(if s.memory_mb == 0 { 4.0f32.min(most) } else { s.memory_mb as f32 / 1024.0 });
         ui.set_start_page(s.start_page.min(1).into());
         ui.set_first_platform(s.platform.min(1).into());
+        ui.set_same_options(s.same_options);
         ui.set_collector(s.collector.min(2).into());
         ui.set_high_priority(s.high_priority);
         ui.global::<Look>().set_motion(s.animations);
@@ -1000,6 +1016,7 @@ impl Launcher {
             scale: ui.get_scale() as u8,
             start_page: ui.get_start_page() as u8,
             platform: ui.get_first_platform() as u8,
+            same_options: ui.get_same_options(),
         }));
     }
 
@@ -1192,6 +1209,7 @@ pub fn connect(ui: &App, me: &Shared) {
         ui.set_base(0);
     }
     shelf::connect(ui, me);
+    servers::connect(ui, me);
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     ui.set_data_folder(me.store.home.to_string_lossy().replace('/', "\\").into());
 
@@ -1204,6 +1222,7 @@ pub fn connect(ui: &App, me: &Shared) {
         2 => me.find(None, false),
         3 => {
             me.show_curse();
+            me.show_controls();
             me.draw_stats(false);
         }
         4 => {
@@ -1211,6 +1230,7 @@ pub fn connect(ui: &App, me: &Shared) {
             me.list_packs();
             me.draw_stats(true);
         }
+        7 => me.show_servers(false),
         _ => {}
     });
     on!(on_open_folder, |me, id| me.show_folder(&id, ""));
@@ -1227,6 +1247,10 @@ pub fn connect(ui: &App, me: &Shared) {
         let ui = me.ui.unwrap();
         let mb = ui.get_edit_own_memory().then_some((ui.get_edit_memory() * 1024.0).round() as u32);
         me.edited(|id| me.store.update(id, |i| i.memory_mb = mb))
+    });
+    on!(on_edit_options_changed, |me| {
+        let own = me.ui.unwrap().get_edit_own_options();
+        me.edited(|id| me.store.update(id, |i| i.own_options = own))
     });
     on!(on_toggle_mod, |me, file, on| {
         me.edited(|id| mods::toggle(&me.store, id, &file, on));

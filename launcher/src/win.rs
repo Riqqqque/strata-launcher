@@ -273,6 +273,47 @@ impl Only {
 }
 
 /// Opens a folder in Explorer or a file in its usual app.
+/// Where a DNS service entry points: a name and a port. The standard library can only look up addresses.
+pub fn srv(name: &str) -> Option<(String, u16)> {
+    use windows_sys::Win32::NetworkManagement::Dns::{
+        DNS_QUERY_STANDARD, DNS_RECORDA, DNS_TYPE_SRV, DnsFree, DnsFreeRecordList, DnsQuery_W,
+    };
+    let mut first: *mut DNS_RECORDA = ptr::null_mut();
+    // SAFETY: the name ends in a zero, and Windows fills `first` with a list that is freed below.
+    let code = unsafe {
+        DnsQuery_W(
+            wide(name).as_ptr(),
+            DNS_TYPE_SRV,
+            DNS_QUERY_STANDARD,
+            ptr::null_mut(),
+            &raw mut first,
+            ptr::null_mut(),
+        )
+    };
+    if code != 0 || first.is_null() {
+        return None;
+    }
+    let mut found = None;
+    let mut at = first;
+    while !at.is_null() {
+        // SAFETY: every record in the list is valid until it is freed, and the type says which part of the union is.
+        // The wide form of the call writes wide text, whatever the declared type says.
+        let record = unsafe { &*at };
+        if record.wType == DNS_TYPE_SRV {
+            let (target, port) = unsafe { (record.Data.SRV.pNameTarget as *const u16, record.Data.SRV.wPort) };
+            let length = (0..256).take_while(|i| !target.is_null() && unsafe { *target.add(*i) } != 0).count();
+            if length > 0 && length < 256 {
+                let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(target, length) });
+                found = Some((text, port));
+                break;
+            }
+        }
+        at = record.pNext;
+    }
+    unsafe { DnsFree(first.cast(), DnsFreeRecordList) };
+    found
+}
+
 pub fn open(path: &Path) -> Res<()> {
     let full = std::path::absolute(path).map_err(|e| e.to_string())?;
     if !full.exists() {

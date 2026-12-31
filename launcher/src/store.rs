@@ -106,6 +106,9 @@ pub struct Instance {
     /// What the player filled in when exporting, or what an imported pack said about itself.
     #[serde(default)]
     pub pack: Pack,
+    /// Keeps its own Minecraft settings instead of the player's shared ones.
+    #[serde(default)]
+    pub own_options: bool,
     /// Settings Strata has already prepared for a preset, so the player's changes are never overwritten.
     #[serde(default)]
     pub prepared: u32,
@@ -310,6 +313,8 @@ pub struct Settings {
     pub start_page: u8,
     /// Where mods are looked up first: 0 Modrinth, 1 CurseForge
     pub platform: u8,
+    /// Keys, sound, video and the rest are the same in every instance.
+    pub same_options: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -326,6 +331,7 @@ impl Default for Settings {
             scale: 100,
             start_page: 0,
             platform: 0,
+            same_options: true,
         }
     }
 }
