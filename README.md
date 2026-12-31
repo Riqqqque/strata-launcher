@@ -2,6 +2,17 @@
 
 A fast, open source Minecraft launcher. It works on Windows with Fabric, NeoForge, Forge, Quilt, Legacy Fabric and Ornithe. You sign in on Microsoft's own page, and it checks that the account owns Minecraft: Java Edition before a game starts. Strata is waiting for [Mojang's approval](docs/SIGN-IN.md), so sign-in doesn't work yet and there is no release.
 
+## What it does
+
+- Four presets with their mods and settings ready: PvP, SkyBlock, Bed Wars and Survival.
+- Your own instances, in folders and sections that you drag around, with your own artwork. Every move can be undone.
+- Mods, resource packs, shaders and modpacks from Modrinth and CurseForge.
+- Modpacks: open and make packs for Modrinth, CurseForge and Prism, or a full copy of an instance.
+- Play time and other stats, for each instance and in total. They stay on your PC.
+- Clear crash messages that name the mod behind it and offer a fix.
+
+CurseForge needs an API key. Add your own under Settings, Mods. A build can carry one through the `STRATA_CURSEFORGE_KEY` environment variable at compile time. Never commit a key.
+
 ## Build the launcher
 
 Windows with Rust (rustup picks the right version):

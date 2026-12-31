@@ -1,57 +1,27 @@
-import { Look, Ease, Icons, Icon, Press, Button, IconButton, Go, Switch, Choice, Range, Amount, Field, Scroll, Row, Badge, Dropdown, Rise } from "parts.slint";
-export { Look, Amount }
+import { Look, Ease, Icons, Icon, Press, Button, IconButton, Go, Switch, Choice, Range, Amount, Field, Scroll, Row, Badge, Dropdown, Rise, Art, Page, Heading, Dialog, Label, Picture } from "parts.slint";
+import { Shelf, Menu, Home, Extra, Tile, Crumb, MenuItem, FileRow, Shot, ShelfView, Held, MenuView, HomeArt, HomeView, NameDialog, ArtDialog, ImportDialog, ExportView } from "shelf.slint";
+import { Stats, Sheet, Fact, Day, Most, SheetView, MostPlayed } from "stats.slint";
+export { Look, Amount, Icons, Stats, Sheet, Fact, Day, Most, Shelf, Menu, Home, Extra, Tile, Crumb, MenuItem, FileRow, Shot }
 
-// A panel on the Play page.
+// One of the presets.
 export struct World {
     id: string,
     name: string,
     text: string,
     tag: string,
     art: int,
-    play: string,
-    other: string,
-    gone: bool,
+    own: image,
+    has-own: bool,
     running: bool,
 }
-export struct Card { id: string, name: string, tag: string, art: int, running: bool, moddable: bool }
 // waiting: comes with the next start, and `file` is its Modrinth name
 export struct ModRow { file: string, name: string, tail: string, note: string, on: bool, waiting: bool, icon: image, has-icon: bool }
 export struct StarterRow { name: string, text: string, icon: image, has-icon: bool }
+export struct PackRow { file: string, name: string, note: string, kind: int, icon: image, has-icon: bool }
 // level: 0 normal, 1 warning, 2 error
 export struct LogLine { text: string, level: int }
 // state: 0 install, 1 installing, 2 installed
 export struct FoundRow { project: string, name: string, text: string, state: int, icon: image, has-icon: bool, link: string }
-
-global Art {
-    // The four presets first, then the scenes for the player's own instances.
-    out property <[image]> all: [
-        @image-url("../assets/pvp.jpg"), @image-url("../assets/skyblock.jpg"), @image-url("../assets/bedwars.jpg"), @image-url("../assets/survival.jpg"),
-        @image-url("../assets/dawn.jpg"), @image-url("../assets/cherry.jpg"), @image-url("../assets/island.jpg"),
-        @image-url("../assets/autumn.jpg"), @image-url("../assets/valley.jpg"), @image-url("../assets/frost.jpg"),
-    ];
-    // The last six again, made for the small cards, where the big ones would shimmer.
-    out property <[image]> small: [
-        @image-url("../assets/dawn-small.jpg"), @image-url("../assets/cherry-small.jpg"), @image-url("../assets/island-small.jpg"),
-        @image-url("../assets/autumn-small.jpg"), @image-url("../assets/valley-small.jpg"), @image-url("../assets/frost-small.jpg"),
-    ];
-    // Where the interesting part of each picture is, from left to right.
-    out property <[float]> focus: [0.44, 0.37, 0.46, 0.4, 0.24, 0.66, 0.5, 0.8, 0.6, 0.5];
-}
-
-// Pages lie side by side in the order of the tabs, so going right brings the next one in from the right.
-component Page inherits Rectangle {
-    in property <int> place;
-    in property <int> current;
-    out property <bool> on: place == current;
-    // Stays until it has faded out, so its content can leave with it.
-    out property <bool> alive: on || self.opacity > 0;
-    visible: self.opacity > 0;
-    opacity: on ? 1 : 0;
-    x: on ? 0px : place < current ? -90px : 90px;
-    y: 62px;
-    animate opacity { duration: Look.t(on ? 360ms : 170ms); delay: Look.t(on ? 70ms : 0ms); }
-    animate x { duration: Look.t(on ? 560ms : 260ms); easing: Ease.soft; }
-}
 
 // The front of the head from a player's skin, with the hat on top.
 component Face inherits Rectangle {
@@ -60,12 +30,6 @@ component Face inherits Rectangle {
     clip: true;
     Image { source: root.skin; source-clip-x: 8; source-clip-y: 8; source-clip-width: 8; source-clip-height: 8; image-rendering: pixelated; width: 100%; height: 100%; accessible-role: none; }
     Image { source: root.skin; source-clip-x: 40; source-clip-y: 8; source-clip-width: 8; source-clip-height: 8; image-rendering: pixelated; width: 100%; height: 100%; accessible-role: none; }
-}
-
-component Heading inherits Text {
-    font-size: 24px;
-    font-weight: 700;
-    letter-spacing: -0.6px;
 }
 
 component Panel inherits Press {
@@ -92,11 +56,11 @@ component Panel inherits Press {
     art := Image {
         // Closed scenes are a little closer. Opening one steps back to show all of it.
         property <float> grow: !root.shown ? 1.2 : root.open ? 1 : root.hover ? 1.13 : 1.08;
-        source: Art.all[root.world.art];
+        source: root.world.has-own ? root.world.own : Art.all[root.world.art];
         image-fit: cover;
         width: max(root.full, root.height * 16 / 9) * grow;
         height: root.height * grow;
-        x: clamp(root.width / 2 - self.width * Art.focus[root.world.art], root.width - self.width, 0px);
+        x: clamp(root.width / 2 - self.width * (root.world.has-own ? 0.5 : Art.focus[root.world.art]), root.width - self.width, 0px);
         y: (root.height - self.height) * 0.6;
         animate grow { duration: Look.t(root.open ? 1100ms : 700ms); easing: Ease.soft; }
         accessible-role: none;
@@ -159,7 +123,7 @@ component Panel inherits Press {
                 alignment: start;
                 spacing: 8px;
                 Go {
-                    text: root.busy ? root.busy-text : root.world.running ? "Running" : root.world.play;
+                    text: root.busy ? root.busy-text : root.world.running ? "Running" : "Play";
                     busy: root.busy;
                     progress: root.busy-part;
                     enabled: root.told && !root.world.running;
@@ -169,7 +133,7 @@ component Panel inherits Press {
                     height: 46px;
                     border-radius: Look.r(11px);
                     pad: 18px;
-                    text: root.busy ? "Cancel" : root.world.other;
+                    text: root.busy ? "Cancel" : "Customize";
                     enabled: root.told;
                     clicked => { if (root.busy) { root.cancel(); } else { root.other(); } }
                 }
@@ -182,80 +146,6 @@ component Panel inherits Press {
         height: parent.height;
         background: Look.ink;
         animate y { duration: Look.t(900ms); delay: Look.t(root.n * 90ms); easing: Ease.glide; }
-    }
-}
-
-component InstanceCard inherits Rectangle {
-    in property <Card> card;
-    in property <int> n;
-    in property <bool> busy;
-    in property <string> busy-text;
-    in property <float> busy-part;
-    callback play;
-    callback mods;
-    callback edit;
-    callback cancel;
-    property <bool> shown;
-    init => { shown = true; }
-    opacity: shown || !Look.motion ? 1 : 0;
-    animate opacity { duration: Look.t(320ms); delay: Look.t(min(n, 12) * 38ms); }
-    Rectangle {
-        y: root.shown || !Look.motion ? 0px : 14px;
-        height: parent.height;
-        border-radius: Look.r(13px);
-        clip: true;
-        background: over.has-hover ? #ffffff2b : Look.fill;
-        animate background { duration: Look.t(260ms); easing: ease-out; }
-        animate y { duration: Look.t(420ms); easing: Ease.soft; }
-        // Everything sits inside, so moving onto a button still counts as being on the card.
-        over := TouchArea {
-            Rectangle {
-                y: 0px;
-                height: 86px;
-                clip: true;
-                Image {
-                    property <float> grow: over.has-hover ? 1.09 : 1;
-                    width: parent.width * grow;
-                    height: parent.height * grow;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    source: Art.small[root.card.art - 4];
-                    image-fit: cover;
-                    accessible-role: none;
-                    animate grow { duration: Look.t(700ms); easing: Ease.soft; }
-                }
-            }
-            VerticalLayout {
-                y: 86px;
-                height: parent.height - 86px;
-                padding: 13px;
-                padding-top: 11px;
-                Text { text: root.card.name; font-size: 14px; font-weight: 700; overflow: elide; }
-                Text { text: root.busy ? root.busy-text : root.card.tag; color: Look.dim; overflow: elide; }
-                Rectangle { height: 10px; }
-                HorizontalLayout {
-                    spacing: 5px;
-                    alignment: start;
-                    Button {
-                        height: 32px;
-                        pad: 11px;
-                        text: root.busy ? "Cancel" : root.card.running ? "Running" : "Play";
-                        enabled: !root.card.running;
-                        clicked => { if (root.busy) { root.cancel(); } else { root.play(); } }
-                    }
-                    if root.card.moddable: Button { height: 32px; pad: 11px; text: "Mods"; clicked => { root.mods(); } }
-                    Button { height: 32px; pad: 11px; text: "Edit"; clicked => { root.edit(); } }
-                }
-            }
-            if root.busy: Rectangle {
-                x: 0px;
-                y: parent.height - 3px;
-                height: 3px;
-                width: parent.width * root.busy-part;
-                background: Look.accent;
-                animate width { duration: Look.t(260ms); easing: ease-out; }
-            }
-        }
     }
 }
 
@@ -311,42 +201,6 @@ component SideNav inherits Rectangle {
     }
 }
 
-component Dialog inherits Rectangle {
-    in property <bool> on;
-    in property <length> wide: 410px;
-    in property <string> title;
-    callback dismissed;
-    visible: self.opacity > 0;
-    opacity: on ? 1 : 0;
-    background: #0a0d1199;
-    animate opacity { duration: Look.t(250ms); }
-    TouchArea { clicked => { root.dismissed(); } }
-    Rectangle {
-        y: (parent.height - self.height) / 2 + (root.on ? 0px : 16px);
-        width: root.wide;
-        height: inner.preferred-height;
-        border-radius: Look.r(16px);
-        background: Look.panel;
-        drop-shadow-blur: 70px;
-        drop-shadow-offset-y: 24px;
-        drop-shadow-color: #00000088;
-        animate y { duration: Look.t(400ms); easing: Ease.soft; }
-        TouchArea { }
-        inner := VerticalLayout {
-            padding: 20px;
-            Heading { text: root.title; wrap: word-wrap; }
-            @children
-        }
-    }
-}
-
-component Label inherits VerticalLayout {
-    in property <string> text;
-    padding-top: 15px;
-    padding-bottom: 6px;
-    Text { text: root.text; font-weight: 600; }
-}
-
 export component App inherits Window {
     title: "Strata";
     icon: @image-url("../../assets/logo/strata-64.png");
@@ -360,12 +214,12 @@ export component App inherits Window {
     min-width: 900px;
     min-height: 560px;
 
-    // 0 Play, 1 Instances, 2 adding mods to one instance, 3 Settings, 4 one instance
-    in-out property <int> page: 0;
+    // 0 Presets, 1 Instances, 2 finding mods or packs, 3 Settings, 4 one instance, 5 Home, 6 exporting
+    in-out property <int> page: 5;
+    // The tab the player came from: 0, 1 or 5.
+    in-out property <int> base: 5;
     in-out property <int> open-world: 0;
     in property <[World]> worlds;
-    in property <[Card]> cards;
-    in property <string> cards-note;
     in property <string> busy-id;
     in property <string> busy-text;
     in property <float> busy-part;
@@ -392,6 +246,23 @@ export component App inherits Window {
     in-out property <string> find-note;
     in-out property <bool> find-more;
     in property <bool> finding;
+    // 0 mods, 1 resource packs, 2 shaders, 3 modpacks
+    in-out property <int> find-kind;
+    // 0 Modrinth, 1 CurseForge
+    in-out property <int> platform;
+    in property <bool> curse-ready;
+    in property <[PackRow]> edit-packs;
+    callback kind-picked(int);
+    callback platform-picked(int);
+    callback remove-pack(int, string);
+    callback add-kind(int);
+    in-out property <int> start-page;
+    in-out property <int> first-platform;
+    in property <string> curse-note;
+    callback set-curse-key(string);
+    callback get-curse-key;
+    callback change-art(string);
+    callback export-pack(string);
 
     in property <[string]> versions;
     in property <[string]> new-loaders;
@@ -418,7 +289,7 @@ export component App inherits Window {
     in property <string> log-note;
     in-out property <int> log-filter;
 
-    in-out property <int> settings-tab: 1;
+    in-out property <int> settings-tab: 2;
     in-out property <int> on-start: 1;
     in-out property <bool> show-after: true;
     in-out property <float> dim: 92;
@@ -497,28 +368,44 @@ export component App inherits Window {
     callback quit;
 
     public function show(to: int) {
+        if (to == 0 || to == 1 || to == 5) { root.base = to; }
         root.page = to;
+        Menu.on = false;
         keys.focus();
         root.page-shown(to);
     }
     public function clear-name() { edit-field.text = root.edit-name; }
 
-    property <bool> dimmed: page != 0;
-    // From left to right. One instance and adding mods to it sit right after the tab they belong to.
-    property <int> edit-place: edit-preset ? 1 : 5;
-    property <int> at: page == 0 ? 0 : page == 1 ? 4 : page == 3 ? 8 : page == 2 ? edit-place + 1 : edit-place;
+    property <bool> dimmed: page != 0 && page != 5;
+    // The picture behind everything is the one of the tab the player came from.
+    property <bool> home-behind: base == 5;
+    // From left to right: each tab, and what opens from it right after it.
+    pure function spot(tab: int) -> int { tab == 5 ? 0 : tab == 0 ? 10 : tab == 1 ? 20 : 30 }
+    property <int> at: page == 4 ? spot(base) + 2 : page == 2 ? spot(base) + 3 : page == 6 ? spot(base) + 4 : spot(page);
 
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(e) => {
             if (e.text == Key.Escape) {
-                if (root.crashed) { root.crashed = false; }
+                if (Shelf.held != "") { Shelf.held = ""; }
+                else if (Menu.on) { Menu.on = false; }
+                else if (root.crashed) { root.crashed = false; }
+                else if (Extra.naming) { Extra.naming = false; }
+                else if (Extra.choosing) { Extra.choosing = false; }
+                else if (Extra.importing) { Extra.import-cancel(); }
                 else if (root.asking) { root.answered(false); }
                 else if (root.creating) { root.creating = false; }
-                else if (root.page == 2) { root.show(4); }
-                else if (root.page == 4) { root.show(root.edit-preset ? 0 : 1); }
+                else if ((root.page == 2 && root.find-kind != 3) || root.page == 6) { root.show(4); }
+                else if (root.page == 2 || root.page == 4) { root.show(root.base); }
                 return accept;
             }
+            if (Menu.on) {
+                if (e.text == Key.DownArrow) { Menu.at = mod(Menu.at + 1, Menu.items.length); return accept; }
+                if (e.text == Key.UpArrow) { Menu.at = Menu.at <= 0 ? Menu.items.length - 1 : Menu.at - 1; return accept; }
+                if (e.text == Key.Return && Menu.at >= 0) { Menu.picked(Menu.items[Menu.at].id); return accept; }
+                return reject;
+            }
+            if (root.page == 1 && e.modifiers.control && (e.text == "z" || e.text == "Z")) { Shelf.undo(); return accept; }
             if (root.page == 0 && !root.creating && !root.asking && !root.crashed && root.busy-id == "") {
                 if (e.text == Key.RightArrow) { root.open-world = min(root.open-world + 1, root.worlds.length - 1); return accept; }
                 if (e.text == Key.LeftArrow) { root.open-world = max(root.open-world - 1, 0); return accept; }
@@ -532,7 +419,7 @@ export component App inherits Window {
         height: 100%;
         property <int> count: root.worlds.length;
         // Away from Play, the open scene spreads over the whole window.
-        property <length> closed: root.dimmed ? 0px : clamp(self.width * 0.135, 116px, 190px);
+        property <length> closed: root.page != 0 ? 0px : clamp(self.width * 0.135, 116px, 190px);
         property <length> open: self.width - closed * (count - 1);
         for w[i] in root.worlds: Panel {
             world: w;
@@ -540,11 +427,11 @@ export component App inherits Window {
             shown: root.ready;
             open: i == root.open-world;
             full: stage.width;
-            quiet: root.dimmed;
+            quiet: root.page != 0;
             open-width: stage.open;
-            enabled: !self.open && !root.dimmed;
+            enabled: !self.open && root.page == 0;
             x: i <= root.open-world ? i * stage.closed : (i - 1) * stage.closed + stage.open;
-            width: (self.open ? stage.open : stage.closed) - (i < stage.count - 1 && !root.dimmed ? 2px : 0px);
+            width: (self.open ? stage.open : stage.closed) - (i < stage.count - 1 && root.page == 0 ? 2px : 0px);
             height: stage.height;
             busy: root.busy-id == w.id && w.id != "";
             busy-text: root.busy-text;
@@ -555,6 +442,7 @@ export component App inherits Window {
             other => { root.other(w.id); }
             cancel => { root.cancel(); }
         }
+        HomeArt { on: root.home-behind; front: root.page == 5; }
         // Dark enough behind the tabs and buttons that the lines between scenes don't run through them.
         Rectangle { y: 0px; height: 150px; background: @linear-gradient(180deg, #0c1016 0%, #0c1016f2 36%, #0c101600 100%); }
         Rectangle {
@@ -562,7 +450,7 @@ export component App inherits Window {
             opacity: root.dimmed ? 1 : 0;
             background: Look.ink.with-alpha(root.dim / 100);
             animate opacity { duration: Look.t(400ms); }
-            TouchArea { enabled: root.dimmed; }
+            TouchArea { enabled: root.page != 0; }
         }
     }
 
@@ -606,88 +494,45 @@ export component App inherits Window {
             y: 14px;
             width: tabs.preferred-width;
             height: 34px;
-            property <int> current: root.page == 3 ? 2 : root.page == 0 || (root.page != 1 && root.edit-preset) ? 0 : 1;
-            property <length> left: current == 0 ? 0px : current == 1 ? b0.width : b0.width + b1.width;
+            property <int> tab: root.page == 3 ? 3 : root.base;
+            property <int> current: tab == 5 ? 0 : tab == 0 ? 1 : tab == 1 ? 2 : 3;
+            property <length> left: current == 0 ? 0px : current == 1 ? b0.width : current == 2 ? b0.width + b1.width : b0.width + b1.width + b2.width;
             Rectangle {
                 x: nav.left;
-                width: nav.current == 0 ? b0.width : nav.current == 1 ? b1.width : b2.width;
+                width: nav.current == 0 ? b0.width : nav.current == 1 ? b1.width : nav.current == 2 ? b2.width : b3.width;
                 border-radius: Look.r(9px);
                 background: Look.fill2;
                 animate x, width { duration: Look.t(380ms); easing: Ease.soft; }
             }
             tabs := HorizontalLayout {
-                b0 := NavTab { text: "Play"; on: nav.current == 0; clicked => { root.show(0); } }
-                b1 := NavTab { text: "Instances"; on: nav.current == 1; clicked => { root.show(1); } }
-                b2 := NavTab { text: "Settings"; on: nav.current == 2; clicked => { root.show(3); } }
+                b0 := NavTab { text: "Home"; on: nav.current == 0; clicked => { root.show(5); } }
+                b1 := NavTab { text: "Presets"; on: nav.current == 1; clicked => { root.show(0); } }
+                b2 := NavTab { text: "Instances"; on: nav.current == 2; clicked => { root.show(1); } }
+                b3 := NavTab { text: "Settings"; on: nav.current == 3; clicked => { root.show(3); } }
             }
         }
     }
 
     // Instances
     instances-page := Page {
-        place: 4;
+        place: 20;
         current: root.at;
         width: root.width;
         height: root.height - 62px;
-        HorizontalLayout {
-            x: 20px;
-            y: 8px;
-            width: parent.width - 40px;
-            height: 37px;
-            Heading { text: "Your instances"; vertical-alignment: center; }
-            Rectangle { horizontal-stretch: 1; }
-            Button { text: "New instance"; clicked => { root.start-create(); } }
-        }
-        Text { x: 20px; y: 52px; text: root.cards-note; color: Look.dim; font-size: 12.5px; }
-        if instances-page.alive: Scroll {
-            x: 20px;
-            y: 62px + (root.cards-note != "" ? 14px : 0px);
-            width: parent.width - 26px;
-            height: parent.height - self.y - 12px;
-            grid := Rectangle {
-                property <int> across: max(1, floor((self.width + 10px) / 222px));
-                property <length> card: (self.width - (across - 1) * 10px) / across;
-                height: ceil((root.cards.length + 1) / across) * 204px;
-                for c[i] in root.cards: InstanceCard {
-                    x: mod(i, grid.across) * (grid.card + 10px);
-                    y: floor(i / grid.across) * 204px + 3px;
-                    width: grid.card;
-                    height: 194px;
-                    card: c;
-                    n: i;
-                    busy: root.busy-id == c.id;
-                    busy-text: root.busy-text;
-                    busy-part: root.busy-part;
-                    play => { root.play(c.id); }
-                    mods => { root.edit(c.id, 0); }
-                    edit => { root.edit(c.id, 1); }
-                    cancel => { root.cancel(); }
-                }
-                Press {
-                    x: mod(root.cards.length, grid.across) * (grid.card + 10px);
-                    y: floor(root.cards.length / grid.across) * 204px + 3px;
-                    width: grid.card;
-                    height: 194px;
-                    label: "New instance";
-                    border-radius: Look.r(13px);
-                    border-width: 1.5px;
-                    border-color: self.hover ? #ffffff60 : #ffffff30;
-                    animate border-color { duration: Look.t(200ms); }
-                    clicked => { root.start-create(); }
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 8px;
-                        HorizontalLayout { alignment: center; Icon { shape: Icons.plus; } }
-                        Text { text: "New instance"; font-weight: 600; horizontal-alignment: center; accessible-role: none; }
-                    }
-                }
-            }
-        }
+        if instances-page.alive: ShelfView { busy-id: root.busy-id; busy-text: root.busy-text; busy-part: root.busy-part; }
+    }
+    HomeView { on: root.page == 5; busy-id: root.busy-id; busy-text: root.busy-text; busy-part: root.busy-part; y: 62px; height: root.height - 62px; }
+    export-page := Page {
+        place: root.spot(root.base) + 4;
+        current: root.at;
+        width: root.width;
+        height: root.height - 62px;
+        if export-page.alive: ExportView { back => { root.show(4); } }
     }
 
     // Adding mods to one instance
     mods-page := Page {
-        place: root.edit-place + 1;
+        place: root.spot(root.base) + 3;
         current: root.at;
         width: root.width;
         height: root.height - 62px;
@@ -697,28 +542,44 @@ export component App inherits Window {
             width: parent.width - 40px;
             height: 37px;
             spacing: 8px;
-            IconButton { size: 37px; icon: Icons.back; label: "Back"; clicked => { root.show(4); } }
+            IconButton { size: 37px; icon: Icons.back; label: "Back"; clicked => { root.show(root.find-kind == 3 ? root.base : 4); } }
             Rectangle { width: 4px; }
             VerticalLayout {
                 alignment: center;
-                Heading { text: "Add mods to " + root.edit-name; overflow: elide; }
+                Heading { text: root.find-kind == 3 ? "Find a modpack" : "Add to " + root.edit-name; overflow: elide; }
             }
             VerticalLayout {
                 alignment: center;
                 padding-top: 6px;
-                Text { text: root.edit-tag; color: Look.dim; }
+                Text { text: root.find-kind == 3 ? "" : root.edit-tag; color: Look.dim; }
             }
             Rectangle { horizontal-stretch: 1; }
-            Button { text: "Done"; clicked => { root.show(4); } }
+            Choice { options: ["Modrinth", "CurseForge"]; current: root.platform; picked(i) => { root.platform-picked(i); } }
+            if root.find-kind != 3: Button { text: "Done"; clicked => { root.show(4); } }
         }
-        query := Field {
+        HorizontalLayout {
             x: 20px;
             y: 60px;
             width: parent.width - 40px;
-            hint: "Search mods that fit " + root.edit-tag;
-            label: "Search mods";
-            edited => { wait.stop(); wait.start(); }
-            accepted => { root.search(self.text); }
+            height: 40px;
+            spacing: 10px;
+            if root.find-kind != 3: VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Choice {
+                    options: ["Mods", "Resource packs", "Shaders"];
+                    able: [root.edit-moddable, true, true];
+                    current: root.find-kind;
+                    picked(i) => { root.kind-picked(i); }
+                }
+            }
+            query := Field {
+                horizontal-stretch: 1;
+                hint: root.find-kind == 3 ? "Search modpacks" : "Search what fits " + root.edit-tag;
+                label: "Search";
+                edited => { wait.stop(); wait.start(); }
+                accepted => { root.search(self.text); }
+            }
         }
         wait := Timer {
             interval: 300ms;
@@ -751,6 +612,10 @@ export component App inherits Window {
                 color: Look.dim;
                 vertical-alignment: center;
             }
+            if root.platform == 1 && !root.curse-ready: HorizontalLayout {
+                alignment: start;
+                Button { text: "Set up CurseForge"; clicked => { root.settings-tab = 6; root.show(3); } }
+            }
             if root.find-more: VerticalLayout {
                 padding-top: 12px;
                 HorizontalLayout {
@@ -763,7 +628,7 @@ export component App inherits Window {
 
     // One instance or preset
     edit-page := Page {
-        place: root.edit-place;
+        place: root.spot(root.base) + 2;
         current: root.at;
         width: root.width;
         height: root.height - 62px;
@@ -773,7 +638,7 @@ export component App inherits Window {
             width: parent.width - 40px;
             height: 38px;
             spacing: 8px;
-            IconButton { size: 37px; icon: Icons.back; label: "Back"; clicked => { root.show(root.edit-preset ? 0 : 1); } }
+            IconButton { size: 37px; icon: Icons.back; label: "Back"; clicked => { root.show(root.base); } }
             Rectangle { width: 4px; }
             VerticalLayout {
                 alignment: center;
@@ -785,6 +650,7 @@ export component App inherits Window {
                 Text { text: root.edit-tag; color: Look.dim; }
             }
             Rectangle { horizontal-stretch: 1; }
+            Button { text: "Export"; icon: Icons.out; clicked => { root.export-pack(root.edit-id); } }
             Button { text: "Open folder"; icon: Icons.folder; clicked => { root.open-folder(root.edit-id); } }
             Go {
                 size: 37px;
@@ -801,7 +667,7 @@ export component App inherits Window {
             x: 20px;
             y: 66px;
             width: 150px;
-            names: ["Mods", "Options", "Logs"];
+            names: ["Mods", "Packs", "Options", "Stats", "Logs"];
             current <=> root.edit-tab;
         }
         if edit-page.alive && root.edit-tab == 0: Rectangle {
@@ -867,12 +733,57 @@ export component App inherits Window {
                 }
             }
         }
+        if edit-page.alive && root.edit-tab == 3: Scroll {
+            x: 194px;
+            y: 62px;
+            width: parent.width - 200px;
+            height: parent.height - 74px;
+            SheetView { sheet: Stats.one; }
+        }
+        if edit-page.alive && root.edit-tab == 1: Rectangle {
+            x: 194px;
+            y: 62px;
+            width: parent.width - 200px;
+            height: parent.height - 74px;
+            HorizontalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width - 14px;
+                height: 40px;
+                spacing: 8px;
+                Text { text: root.edit-packs.length == 0 ? "No resource packs or shaders yet." : "Turn them on inside the game."; color: Look.dim; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button { text: "Add shaders"; icon: Icons.plus; clicked => { root.add-kind(2); } }
+                        Button { text: "Add resource packs"; icon: Icons.plus; clicked => { root.add-kind(1); } }
+                    }
+                }
+            }
+            Scroll {
+                x: 0px;
+                y: 48px;
+                height: parent.height - 48px;
+                for p[i] in root.edit-packs: Row {
+                    n: i;
+                    badge: true;
+                    picture: p.icon;
+                    has-picture: p.has-icon;
+                    title: p.name;
+                    tail: p.kind == 1 ? "resource pack" : "shaders";
+                    note: p.note;
+                    IconButton { size: 32px; quiet: true; danger: true; icon: Icons.bin; label: "Remove " + p.name; clicked => { root.remove-pack(p.kind, p.file); } }
+                }
+            }
+        }
         Timer {
             interval: 1s;
-            running: root.page == 4 && root.edit-tab == 2;
+            running: root.page == 4 && root.edit-tab == 4;
             triggered => { root.show-log(root.log-filter == 1); }
         }
-        if edit-page.alive && root.edit-tab == 2: Rectangle {
+        if edit-page.alive && root.edit-tab == 4: Rectangle {
             x: 194px;
             y: 62px;
             width: parent.width - 200px;
@@ -917,7 +828,7 @@ export component App inherits Window {
                 }
             }
         }
-        if edit-page.alive && root.edit-tab == 1: Scroll {
+        if edit-page.alive && root.edit-tab == 2: Scroll {
             x: 194px;
             y: 62px;
             width: parent.width - 200px;
@@ -951,6 +862,18 @@ export component App inherits Window {
                 Button { text: "Update"; enabled: !root.edit-running && root.busy-id == ""; clicked => { root.newest-loader(); } }
             }
             Row {
+                n: 3;
+                title: "Artwork";
+                note: "The picture on its card and on the home screen";
+                Button { text: "Change"; clicked => { root.change-art(root.edit-id); } }
+            }
+            Row {
+                n: 3;
+                title: "Export as a modpack";
+                note: "For Modrinth, CurseForge, Prism, or as a full copy";
+                Button { text: "Export"; clicked => { root.export-pack(root.edit-id); } }
+            }
+            Row {
                 n: 4;
                 title: "Check every file";
                 note: "Finds damaged game files and downloads them again";
@@ -982,7 +905,7 @@ export component App inherits Window {
             }
         }
         edit-field := Field {
-            visible: root.edit-tab == 1 && !root.edit-preset;
+            visible: root.edit-tab == 2 && !root.edit-preset;
             x: parent.width - 20px - self.width;
             y: 69px;
             width: 260px;
@@ -997,7 +920,7 @@ export component App inherits Window {
 
     // Settings
     settings-page := Page {
-        place: 8;
+        place: 30;
         current: root.at;
         width: root.width;
         height: root.height - 62px;
@@ -1005,7 +928,7 @@ export component App inherits Window {
             x: 20px;
             y: 0px;
             width: 150px;
-            names: ["Account", "General", "Appearance", "Game", "Memory", "About"];
+            names: ["Account", "Stats", "General", "Appearance", "Game", "Memory", "Mods", "About"];
             current <=> root.settings-tab;
         }
         if settings-page.alive: Scroll {
@@ -1015,7 +938,7 @@ export component App inherits Window {
             height: parent.height - 12px;
             Rectangle {
                 height: 42px;
-                Heading { x: 0px; y: 4px; text: ["Account", "General", "Appearance", "Game", "Memory", "About"][root.settings-tab]; }
+                Heading { x: 0px; y: 4px; text: ["Account", "Stats", "General", "Appearance", "Game", "Memory", "Mods", "About"][root.settings-tab]; }
             }
             if root.settings-tab == 0: VerticalLayout {
                 spacing: 10px;
@@ -1050,7 +973,14 @@ export component App inherits Window {
                     visible: self.text != "";
                 }
             }
-            if root.settings-tab == 1: VerticalLayout {
+            if root.settings-tab == 1: SheetView { sheet: Stats.all; MostPlayed { } }
+            if root.settings-tab == 2: VerticalLayout {
+                Row {
+                    n: 1;
+                    title: "When Strata opens";
+                    note: "Home shows what you played last";
+                    Choice { options: ["Home", "Presets"]; current: root.start-page; picked(i) => { root.start-page = i; root.save-settings(); } }
+                }
                 Row {
                     n: 1;
                     title: "When a game starts";
@@ -1076,7 +1006,7 @@ export component App inherits Window {
                     Button { text: "Open folder"; clicked => { root.open-data(); } }
                 }
             }
-            if root.settings-tab == 2: VerticalLayout {
+            if root.settings-tab == 3: VerticalLayout {
                 Row {
                     n: 1;
                     title: "Animations";
@@ -1085,7 +1015,7 @@ export component App inherits Window {
                 Row {
                     n: 2;
                     title: "Background dim";
-                    note: "On pages other than Play";
+                    note: "Everywhere except on Home and Presets";
                     Range { label: "Background dim"; low: 40; high: 98; value <=> root.dim; released => { root.save-settings(); } }
                 }
                 Row {
@@ -1100,7 +1030,7 @@ export component App inherits Window {
                     Choice { options: ["Round", "Square"]; current: Look.square ? 1 : 0; picked(i) => { Look.square = i == 1; root.save-settings(); } }
                 }
             }
-            if root.settings-tab == 3: VerticalLayout {
+            if root.settings-tab == 4: VerticalLayout {
                 Row {
                     n: 1;
                     title: "Window";
@@ -1115,7 +1045,7 @@ export component App inherits Window {
                     Choice { options: ["Normal", "Higher"]; current: root.high-priority ? 1 : 0; picked(i) => { root.high-priority = i == 1; root.save-settings(); } }
                 }
             }
-            if root.settings-tab == 4: VerticalLayout {
+            if root.settings-tab == 5: VerticalLayout {
                 Row {
                     n: 1;
                     title: "Memory";
@@ -1136,11 +1066,41 @@ export component App inherits Window {
                     Choice { options: ["Automatic", "G1", "ZGC"]; current: root.collector; picked(i) => { root.collector = i; root.save-settings(); } }
                 }
             }
-            if root.settings-tab == 5: VerticalLayout {
+            if root.settings-tab == 6: VerticalLayout {
+                Row {
+                    n: 1;
+                    title: "Look for mods on";
+                    note: "You can switch while adding mods too";
+                    Choice { options: ["Modrinth", "CurseForge"]; current: root.first-platform; picked(i) => { root.first-platform = i; root.platform = i; root.save-settings(); } }
+                }
+                Row {
+                    n: 2;
+                    last: true;
+                    title: "CurseForge key";
+                    note: root.curse-note;
+                    Button { text: "Request one"; clicked => { root.get-curse-key(); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    secret := Field { hint: "Paste a CurseForge API key"; hidden: true; accepted => { root.set-curse-key(self.text); self.text = ""; } }
+                    VerticalLayout { alignment: center; Button { text: "Save"; clicked => { root.set-curse-key(secret.text); secret.text = ""; } } }
+                    if root.curse-ready: VerticalLayout { alignment: center; Button { text: "Remove"; danger: true; clicked => { root.set-curse-key(""); } } }
+                }
+                Text {
+                    height: 54px;
+                    max-width: 620px;
+                    wrap: word-wrap;
+                    vertical-alignment: bottom;
+                    font-size: 12.5px;
+                    color: Look.dim;
+                    text: "CurseForge only lets apps in with a key. Yours is stored encrypted on this PC and only sent to CurseForge. Some authors don't allow downloads outside of CurseForge, and Strata respects that.";
+                }
+            }
+            if root.settings-tab == 7: VerticalLayout {
                 Row { n: 1; title: "Strata " + root.version; note: "Free and open source under GPL-3.0"; }
                 Row {
                     n: 2;
-                    title: "Mods come from Modrinth";
+                    title: "Mods come from Modrinth and CurseForge";
                     note: "Each one belongs to its authors and is downloaded from their page";
                     Button { text: "Open Modrinth"; clicked => { root.open-link("https://modrinth.com/mods"); } }
                 }
@@ -1155,18 +1115,26 @@ export component App inherits Window {
         }
     }
 
+    // Shortcuts work again as soon as a question is answered.
+    property <bool> typing: Extra.naming || Extra.importing || root.creating;
+    changed typing => { if (!self.typing) { keys.focus(); } }
+
     // Messages. Good news leaves by itself, problems stay until dismissed.
-    Timer {
+    leave := Timer {
         interval: 6s;
         running: root.notice != "" && !root.notice-bad;
         triggered => { root.notice = ""; }
     }
     Rectangle {
         property <bool> on: root.notice != "";
+        property <string> text: root.notice;
+        changed text => { if (on && !root.notice-bad) { leave.restart(); } }
         visible: self.opacity > 0;
         opacity: on ? 1 : 0;
         x: (parent.width - self.width) / 2;
-        y: on ? 70px : 56px;
+        // At the bottom, except where the Play button is.
+        property <bool> high: root.page == 5 || root.page == 0;
+        y: high ? (on ? 70px : 56px) : parent.height - self.height - (on ? 20px : 6px);
         width: min(parent.width - 40px, max(320px, message.preferred-width + (root.notice-action != "" ? 200px : 80px)));
         height: max(54px, message.preferred-height + 26px);
         border-radius: Look.r(13px);
@@ -1330,6 +1298,12 @@ export component App inherits Window {
             Go { size: 40px; text: root.ask-yes; clicked => { root.answered(true); } }
         }
     }
+
+    NameDialog { }
+    ArtDialog { }
+    ImportDialog { }
+    MenuView { }
+    Held { }
 
     // Maximized, the very corner of the screen closes the window too.
     if root.is-maximized: TouchArea {

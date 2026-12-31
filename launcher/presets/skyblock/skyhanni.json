@@ -1,0 +1,334 @@
+{
+  "lastVersion": 152,
+  "garden": {
+    "cropMilestones": {
+      "progressDisplayPos": {
+        "x": 4,
+        "y": 4,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    },
+    "hoeLevelDisplay": {
+      "enabled": true,
+      "position": {
+        "x": 4,
+        "y": 72,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    },
+    "pests": {
+      "pestFinder": {
+        "showDisplay": true,
+        "position": {
+          "x": 4,
+          "y": 104,
+          "scale": 1.0,
+          "centerX": false,
+          "centerY": false,
+          "ignoreCustomScale": false
+        }
+      },
+      "pestProfitTracker": {
+        "position": {
+          "x": 4,
+          "y": 150,
+          "scale": 1.0,
+          "centerX": false,
+          "centerY": false,
+          "ignoreCustomScale": false
+        }
+      },
+      "pestTimer": {
+        "position": {
+          "x": 180,
+          "y": 4,
+          "scale": 1.0,
+          "centerX": false,
+          "centerY": false,
+          "ignoreCustomScale": false
+        }
+      },
+      "pestWaypoint": {
+        "enabled": true
+      }
+    },
+    "rareCropTracker": {
+      "position": {
+        "x": 4,
+        "y": 150,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    },
+    "jacobContest": {
+      "nextContest": {
+        "position": {
+          "x": -120,
+          "y": 4,
+          "scale": 1.0,
+          "centerX": false,
+          "centerY": false,
+          "ignoreCustomScale": false
+        }
+      }
+    },
+    "visitors": {
+      "timer": {
+        "position": {
+          "x": -120,
+          "y": 34,
+          "scale": 1.0,
+          "centerX": false,
+          "centerY": false,
+          "ignoreCustomScale": false
+        }
+      },
+      "shoppingList": {
+        "position": {
+          "x": 4,
+          "y": -120,
+          "scale": 1.0,
+          "centerX": false,
+          "centerY": false,
+          "ignoreCustomScale": false
+        }
+      },
+      "compactRewardChat": true
+    },
+    "composters": {
+      "notifyLow": {
+        "enabled": true
+      }
+    },
+    "tooltipTweak": {
+      "compactToolTooltips": true
+    }
+  },
+  "fishing": {
+    "fishingProfitTracker": {
+      "enabled": true,
+      "position": {
+        "x": 4,
+        "y": 4,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    },
+    "barnTimer": {
+      "pos": {
+        "x": 264,
+        "y": 4,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    },
+    "shortenFishingMessage": true,
+    "trophyFishing": {
+      "chatMessages": {
+        "enabled": true
+      }
+    }
+  },
+  "mining": {
+    "miningEvent": {
+      "enabled": true,
+      "compressedFormat": "COMPACT_TEXT",
+      "position": {
+        "x": 4,
+        "y": 4,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    },
+    "mineshaftPityDisplay": {
+      "position": {
+        "x": 4,
+        "y": 24,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    },
+    "fossilExcavator": {
+      "profitTracker": {
+        "position": {
+          "x": 4,
+          "y": 150,
+          "scale": 1.0,
+          "centerX": false,
+          "centerY": false,
+          "ignoreCustomScale": false
+        }
+      }
+    },
+    "powderTracker": {
+      "enabled": true,
+      "onlyWhenPowderGrinding": true,
+      "position": {
+        "x": 4,
+        "y": 150,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    },
+    "powderChestTimer": {
+      "position": {
+        "x": 180,
+        "y": 4,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    }
+  },
+  "slayer": {
+    "itemProfitTracker": {
+      "pos": {
+        "x": 4,
+        "y": 4,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    },
+    "rngMeterDisplay": {
+      "pos": {
+        "x": 200,
+        "y": 4,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    },
+    "slayerBossWarning": {
+      "enabled": true
+    }
+  },
+  "combat": {
+    "ghostCounter": {
+      "position": {
+        "x": 4,
+        "y": 150,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    },
+    "endIsland": {
+      "dragon": {
+        "dragonProfitTracker": {
+          "position": {
+            "x": 4,
+            "y": 150,
+            "scale": 1.0,
+            "centerX": false,
+            "centerY": false,
+            "ignoreCustomScale": false
+          }
+        }
+      }
+    },
+    "mobs": {
+      "areaBossRespawnTimer": true
+    },
+    "deployable": {
+      "position": {
+        "x": -240,
+        "y": 60,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    }
+  },
+  "inventory": {
+    "itemAbilities": {
+      "itemAbilityCooldown": true,
+      "depletedBonzosMasks": true
+    },
+    "itemPickupLog": {
+      "enabled": true,
+      "shorten": true,
+      "sack": true,
+      "alignment": "BOTTOM",
+      "position": {
+        "x": -170,
+        "y": -24,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    },
+    "auctions": {
+      "autoCopyUnderbidPrice": true
+    }
+  },
+  "foraging": {
+    "tracker": {
+      "position": {
+        "x": 4,
+        "y": 60,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    }
+  },
+  "chat": {
+    "filterType": {
+      "hypixelHub": true,
+      "empty": true,
+      "warping": true,
+      "watchDog": true,
+      "fireSale": true
+    }
+  },
+  "crimsonIsle": {
+    "reputationHelper": {
+      "position": {
+        "x": 4,
+        "y": 4,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    }
+  },
+  "rift": {
+    "timer": {
+      "timerPosition": {
+        "x": -160,
+        "y": 4,
+        "scale": 1.0,
+        "centerX": false,
+        "centerY": false,
+        "ignoreCustomScale": false
+      }
+    }
+  }
+}

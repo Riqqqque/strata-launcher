@@ -1,0 +1,17 @@
+{
+  "rconfig:version": 15,
+  "mining": {
+    "hotmStackSize": false,
+    "mineshaft": {
+      "shaftAnnouncement": false,
+      "keyAnnouncement": false,
+      "corpseWaypoint": false
+    }
+  },
+  "garden": {
+    "pestWarning": false
+  },
+  "foraging": {
+    "hotfStackSize": false
+  }
+}

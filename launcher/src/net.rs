@@ -43,13 +43,13 @@ fn trouble(url: &str, e: impl std::fmt::Display) -> String {
 }
 
 /// Runs a request, trying again after short waits when the problem may pass.
-fn request(url: &str, body: Option<&Value>) -> Res<Vec<u8>> {
+fn request(url: &str, body: Option<&Value>, headers: &[(&str, &str)]) -> Res<Vec<u8>> {
     let mut last = String::new();
     for wait in [0, 1, 3] {
         std::thread::sleep(Duration::from_secs(wait));
         let sent = match body {
-            None => agent().get(url).call(),
-            Some(v) => agent().post(url).send_json(v),
+            None => headers.iter().fold(agent().get(url), |r, (k, v)| r.header(*k, *v)).call(),
+            Some(b) => headers.iter().fold(agent().post(url), |r, (k, v)| r.header(*k, *v)).send_json(b),
         };
         match sent.and_then(|mut r| r.body_mut().with_config().limit(64 << 20).read_to_vec()) {
             Ok(b) => return Ok(b),
@@ -64,13 +64,16 @@ fn request(url: &str, body: Option<&Value>) -> Res<Vec<u8>> {
 }
 
 pub fn get(url: &str) -> Res<Vec<u8>> {
-    request(url, None)
+    request(url, None, &[])
 }
 pub fn get_json(url: &str) -> Res<Value> {
     serde_json::from_slice(&get(url)?).map_err(|e| trouble(url, e))
 }
 pub fn post_json(url: &str, body: &Value) -> Res<Value> {
-    serde_json::from_slice(&request(url, Some(body))?).map_err(|e| trouble(url, e))
+    ask_json(url, Some(body), &[])
+}
+pub fn ask_json(url: &str, body: Option<&Value>, headers: &[(&str, &str)]) -> Res<Value> {
+    serde_json::from_slice(&request(url, body, headers)?).map_err(|e| trouble(url, e))
 }
 
 /// Uses the saved copy when offline.
@@ -229,12 +232,15 @@ impl Batch {
     }
 }
 
+/// Hears what is happening and how far along it is.
+pub type Report = Box<dyn Fn(&str, f32) + Send>;
+
 /// Reports progress and carries the cancel flag.
 pub struct Task {
     pub stop: Arc<AtomicBool>,
     /// Hash every file again instead of trusting its size.
     pub deep: bool,
-    pub report: Box<dyn Fn(&str, f32) + Send>,
+    pub report: Report,
 }
 
 impl Task {

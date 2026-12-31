@@ -1,0 +1,49 @@
+{
+  "version": 13,
+  "general": {
+    "itemList": {
+      "enableItemList": false
+    }
+  },
+  "helpers": {
+    "mythologicalRitual": {
+      "enableMythologicalRitualHelper": false
+    },
+    "fishing": {
+      "enableFishingHelper": false
+    },
+    "chocolateFactory": {
+      "enableChocolateFactoryHelper": false
+    },
+    "jerry": {
+      "enableJerryTimer": true
+    }
+  },
+  "farming": {
+    "visitorHelper": {
+      "enabled": false
+    }
+  },
+  "uiAndVisuals": {
+    "flameOverlay": {
+      "flameHeight": 50
+    },
+    "bazaarQuickQuantities": {
+      "enabled": true
+    }
+  },
+  "dungeons": {
+    "fancyPartyFinder": true,
+    "playerSecretsTracker": true,
+    "dungeonMap": {
+      "mapX": 4,
+      "mapY": 4
+    },
+    "dungeonScore": {
+      "enableDungeonScore270Message": false
+    }
+  },
+  "chat": {
+    "confirmationPromptHelper": true
+  }
+}

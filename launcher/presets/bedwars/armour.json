@@ -1,0 +1,11 @@
+{
+  "hud": {
+    "enabled": true,
+    "position": {
+      "anchor": "8",
+      "x": -4.0,
+      "y": -4.0
+    }
+  },
+  "enabled": true
+}

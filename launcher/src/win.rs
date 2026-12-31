@@ -1,6 +1,11 @@
 //! The few Windows calls the standard library doesn't cover.
 use crate::store::Res;
-use std::{os::windows::process::CommandExt, path::Path, process::Command, ptr};
+use std::{
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::Command,
+    ptr,
+};
 use windows_sys::Win32::{
     Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LocalFree, WAIT_OBJECT_0},
     Security::Cryptography::{
@@ -16,13 +21,17 @@ use windows_sys::Win32::{
         },
     },
     UI::{
+        Controls::Dialogs::{
+            GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
+            OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        },
         Shell::{
             FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
             SHFILEOPSTRUCTW, SHFileOperationW, ShellExecuteW,
         },
         WindowsAndMessaging::{
-            ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
-            SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SystemParametersInfoW,
+            ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GetForegroundWindow, GetWindowThreadProcessId,
+            IsWindowVisible, SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SystemParametersInfoW,
         },
     },
 };
@@ -122,6 +131,18 @@ pub fn clock() -> String {
     )
 }
 
+/// The local day since 1970 and the second of that day.
+pub fn today() -> (u32, u32) {
+    let mut t = Default::default();
+    // SAFETY: `t` is a valid place for the answer.
+    unsafe { GetLocalTime(&mut t) };
+    let (m, d) = (i64::from(t.wMonth), i64::from(t.wDay));
+    // Years that start in March have their leap day at the end.
+    let y = i64::from(t.wYear) - i64::from(m <= 2);
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * ((m + 9) % 12) + 2) / 5 + d - 1 - 719_468;
+    (days as u32, u32::from(t.wHour) * 3600 + u32::from(t.wMinute) * 60 + u32::from(t.wSecond))
+}
+
 /// "Windows 10.0.26200", as `cmd` reports it.
 pub fn version() -> String {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -154,6 +175,53 @@ pub fn copy(text: &str) -> Res<()> {
         done
     };
     if done { Ok(()) } else { Err("Couldn't copy the report.".into()) }
+}
+
+/// Asks for a file with Windows' own dialog. `None` when the player changed their mind.
+pub fn pick_file(title: &str, kinds: &str, from: Option<&Path>) -> Option<PathBuf> {
+    file_dialog(title, kinds, "", from, false)
+}
+pub fn save_file(title: &str, kinds: &str, name: &str) -> Option<PathBuf> {
+    file_dialog(title, kinds, name, None, true)
+}
+/// `kinds` is a name and its patterns, like `Modpacks|*.zip;*.mrpack`.
+fn file_dialog(title: &str, kinds: &str, name: &str, from: Option<&Path>, save: bool) -> Option<PathBuf> {
+    #[cfg(feature = "drive")]
+    if let Ok(file) = std::env::var("STRATA_FILE") {
+        return std::fs::read_to_string(file).ok().map(|p| p.trim().into());
+    }
+    let (title, filter) = (wide(title), wide(&(kinds.replace('|', "\0") + "\0")));
+    let from = from.map(|p| wide(&p.to_string_lossy().replace('/', "\\")));
+    let mut path = wide(name);
+    path.resize(32768, 0);
+    let ext = wide(kinds.rsplit('.').next().unwrap_or(""));
+    let mut ask = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        lpstrFilter: filter.as_ptr(),
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        lpstrInitialDir: from.as_ref().map_or(ptr::null(), |f| f.as_ptr()),
+        lpstrTitle: title.as_ptr(),
+        lpstrDefExt: ext.as_ptr(),
+        Flags: OFN_EXPLORER
+            | OFN_NOCHANGEDIR
+            | OFN_PATHMUSTEXIST
+            | if save { OFN_OVERWRITEPROMPT } else { OFN_FILEMUSTEXIST },
+        // SAFETY: only reads which window is active. Owning the dialog keeps it in front of ours.
+        hwndOwner: unsafe { GetForegroundWindow() },
+        ..Default::default()
+    };
+    // SAFETY: every buffer above outlives the call, and `path` has the length given.
+    let done = unsafe { if save { GetSaveFileNameW(&mut ask) } else { GetOpenFileNameW(&mut ask) } };
+    let end = path.iter().position(|c| *c == 0).unwrap_or(0);
+    (done != 0 && end > 0).then(|| String::from_utf16_lossy(&path[..end]).into())
+}
+
+/// Opens the folder a file is in, with the file selected.
+pub fn show_file(path: &Path) -> Res<()> {
+    let path = path.to_string_lossy().replace('/', "\\");
+    let arg = format!("/select,\"{path}\"");
+    Command::new("explorer.exe").raw_arg(arg).spawn().map(|_| ()).map_err(|e| format!("Couldn't open it: {e}"))
 }
 
 /// Whether the process has put a window on screen yet.

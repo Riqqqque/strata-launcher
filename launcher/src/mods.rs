@@ -1,5 +1,6 @@
 //! Mods in an instance, and finding new ones on Modrinth.
 use crate::{
+    curse,
     icons::{self, Pixels},
     net::{Job, Task, get_json, inside, post_json, sha1_file},
     store::{Instance, Loader, Res, Store, Tracked, read_json, write_atomic},
@@ -24,8 +25,57 @@ pub struct Jar {
     pub on: bool,
 }
 
+/// What can be added to an instance, or found.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Mod,
+    Resources,
+    Shaders,
+    Modpack,
+}
+impl Kind {
+    pub const ALL: [Kind; 4] = [Kind::Mod, Kind::Resources, Kind::Shaders, Kind::Modpack];
+    pub fn folder(self) -> &'static str {
+        match self {
+            Kind::Resources => "resourcepacks",
+            Kind::Shaders => "shaderpacks",
+            _ => "mods",
+        }
+    }
+    fn modrinth(self) -> &'static str {
+        match self {
+            Kind::Mod => "mod",
+            Kind::Resources => "resourcepack",
+            Kind::Shaders => "shader",
+            Kind::Modpack => "modpack",
+        }
+    }
+}
+
 fn folder(store: &Store, id: &str) -> PathBuf {
     store.game_dir(id).join("mods")
+}
+/// Where a tracked file is.
+fn place(store: &Store, id: &str, t: &Tracked) -> PathBuf {
+    store.game_dir(id).join(if t.folder.is_empty() { "mods" } else { &t.folder })
+}
+fn there(store: &Store, id: &str, t: &Tracked) -> bool {
+    inside(&place(store, id, t), &t.file).is_ok_and(|p| p.exists() || p.with_added_extension("disabled").exists())
+}
+
+/// Resource packs or shaders in an instance, by file name.
+pub fn packs(store: &Store, id: &str, kind: Kind) -> Vec<String> {
+    let files = fs::read_dir(store.game_dir(id).join(kind.folder())).into_iter().flatten().flatten();
+    let mut all: Vec<String> = files
+        .filter(|e| e.path().is_dir() || e.path().extension().is_some_and(|x| x == "zip"))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    all.sort_by_key(|n| n.to_lowercase());
+    all
+}
+pub fn remove_pack(store: &Store, id: &str, kind: Kind, file: &str) -> Res<()> {
+    crate::win::recycle(&inside(&store.game_dir(id).join(kind.folder()), file)?)?;
+    store.update(id, |i| i.mods.retain(|_, t| !(t.folder == kind.folder() && t.file == file))).map(|_| ())
 }
 
 pub fn jars(store: &Store, id: &str) -> Vec<Jar> {
@@ -59,7 +109,7 @@ pub fn toggle(store: &Store, id: &str, file: &str, on: bool) -> Res<()> {
 /// Moves a mod to the Recycle Bin. Starter mods removed this way don't come back.
 pub fn remove(store: &Store, id: &str, jar: &Jar) -> Res<()> {
     crate::win::recycle(&path(store, id, jar)?)?;
-    store.update(id, |i| i.mods.retain(|_, t| t.file != jar.file)).map(|_| ())
+    store.update(id, |i| i.mods.retain(|_, t| !t.folder.is_empty() || t.file != jar.file)).map(|_| ())
 }
 
 /// A mod's own name and version, read from inside the file.
@@ -202,8 +252,17 @@ pub fn info(store: &Store, project: &str) -> Option<Info> {
 }
 /// Asks for the ones not known yet. Returns whether that brought anything new.
 pub fn learn(store: &Store, projects: &[String]) -> bool {
-    let missing: Vec<_> = projects.iter().filter(|p| info(store, p).is_none()).collect();
+    let (theirs, missing): (Vec<_>, Vec<_>) =
+        projects.iter().filter(|p| info(store, p).is_none()).partition(|p| p.starts_with(curse::MARK));
     let mut news = false;
+    let numbers: Vec<u64> = theirs.iter().filter_map(|p| p[curse::MARK.len()..].parse().ok()).collect();
+    if !numbers.is_empty() && curse::ready(store) {
+        let mut all = INFOS.lock().unwrap();
+        for f in curse::titles(store, &numbers) {
+            all.get_or_insert_default().insert(f.project, Info { title: f.title, text: f.text, icon: f.icon });
+            news = true;
+        }
+    }
     for some in missing.chunks(100) {
         let Ok(found) = get_json(&format!("{API}/projects?ids={}", enc(&json!(some).to_string()))) else { break };
         let mut all = INFOS.lock().unwrap();
@@ -215,7 +274,14 @@ pub fn learn(store: &Store, projects: &[String]) -> bool {
             all.insert(text("slug"), info);
             news = true;
         }
-        let _ = write_atomic(&store.home.join("cache/mods.json"), json!(all).to_string().as_bytes());
+        let _ = write_atomic(
+            &store.home.join("cache/mods.json"),
+            {
+                let ours: HashMap<_, _> = all.iter().filter(|(k, _)| !k.starts_with(curse::MARK)).collect();
+                json!(ours).to_string()
+            }
+            .as_bytes(),
+        );
     }
     news
 }
@@ -267,17 +333,30 @@ pub fn that_fit(version: &str, loader: Loader, slugs: &[&'static str]) -> Res<Ve
     Ok(all)
 }
 
-/// One page of mods that fit the instance, and how many there are in total.
-pub fn search(inst: &Instance, query: &str, offset: usize) -> Res<(Vec<Found>, usize)> {
-    let loaders: Vec<_> = can_use_mods(inst.loader)?.iter().map(|l| format!("categories:{l}")).collect();
-    let facets = json!([
-        ["project_type:mod"],
-        [format!("versions:{}", inst.version)],
-        loaders,
-        ["client_side:required", "client_side:optional"]
-    ]);
-    let (query, facets) = (enc(query.trim()), enc(&facets.to_string()));
-    let v = get_json(&format!("{API}/search?limit={PAGE}&offset={offset}&query={query}&facets={facets}"))?;
+/// One page of what fits, and how many there are in total. Without `inst`, everything counts.
+pub fn search(
+    store: &Store,
+    inst: Option<&Instance>,
+    kind: Kind,
+    curseforge: bool,
+    query: &str,
+    offset: usize,
+) -> Res<(Vec<Found>, usize)> {
+    let mut facets = vec![json!([format!("project_type:{}", kind.modrinth())])];
+    if let Some(i) = inst.filter(|_| kind != Kind::Modpack) {
+        facets.push(json!([format!("versions:{}", i.version)]));
+        if kind == Kind::Mod {
+            facets.push(can_use_mods(i.loader)?.iter().map(|l| format!("categories:{l}")).collect());
+            facets.push(json!(["client_side:required", "client_side:optional"]));
+        }
+    }
+    if curseforge {
+        let fit = inst.filter(|_| kind != Kind::Modpack).map(|i| (i.version.as_str(), i.loader));
+        return curse::search(store, kind, fit, query, offset);
+    }
+    let (query, facets) = (enc(query.trim()), enc(&json!(facets).to_string()));
+    let sort = if query.is_empty() { "downloads" } else { "relevance" };
+    let v = get_json(&format!("{API}/search?limit={PAGE}&index={sort}&offset={offset}&query={query}&facets={facets}"))?;
     let text = |h: &Value, k: &str| h[k].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
     let hits = v["hits"].as_array().into_iter().flatten();
     let found = hits.map(|h| Found {
@@ -289,18 +368,71 @@ pub fn search(inst: &Instance, query: &str, offset: usize) -> Res<(Vec<Found>, u
     Ok((found.collect(), v["total_hits"].as_u64().unwrap_or(0) as usize))
 }
 
+/// One file to install, from either platform.
+#[derive(Clone, Debug, Default)]
+pub struct Pick {
+    pub project: String,
+    pub file: String,
+    pub url: String,
+    pub sha1: String,
+    pub size: u64,
+    /// Projects it can't do without.
+    pub needs: Vec<String>,
+}
+
+/// Where the newest file that claims to fit doesn't work: project, Minecraft version, and the file that does.
+const PINS: [(&str, &str, &str); 1] = [
+    // MixinBooter 12 needs a newer ASM than Forge for 1.8.9 has, and ones before 11 don't start there.
+    ("G1ckZuWK", "1.8.9", "mh9NHkIa"),
+];
+
+/// The best file of a project for an instance, or the newest one at all without `fit`. `None` when none fits.
+pub fn best(store: &Store, project: &str, kind: Kind, fit: Option<(&str, Loader)>) -> Res<Option<Pick>> {
+    if project.starts_with(curse::MARK) {
+        return curse::best(store, project, kind, fit);
+    }
+    let query = match fit {
+        Some((version, loader)) if kind == Kind::Mod => fits(version, can_use_mods(loader)?),
+        Some((version, _)) => format!("game_versions={}", enc(&json!([version]).to_string())),
+        None => String::new(),
+    };
+    let pin = PINS.iter().find(|p| p.0 == project && fit.is_some_and(|f| f.0 == p.1));
+    let all = match pin {
+        Some((.., version)) => json!([get_json(&format!("{API}/version/{version}"))?]),
+        None => get_json(&format!("{API}/project/{}/version?include_changelog=false&{query}", enc(project)))?,
+    };
+    let all = all.as_array().map(Vec::as_slice).unwrap_or_default();
+    let Some(v) = all.iter().find(|v| v["version_type"] == "release").or(all.first()) else { return Ok(None) };
+    let files = v["files"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let f = files.iter().find(|f| f["primary"] == true).or(files.first());
+    let f = f.ok_or_else(|| format!("{} has no file to download.", title(project)))?;
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    if !text(&f["url"]).starts_with("https://cdn.modrinth.com/") {
+        return Err(format!("{} points to an unexpected file, so it wasn't installed.", title(project)));
+    }
+    let needs = v["dependencies"].as_array().into_iter().flatten().filter(|d| d["dependency_type"] == "required");
+    Ok(Some(Pick {
+        project: text(&v["project_id"]),
+        file: text(&f["filename"]),
+        url: text(&f["url"]),
+        sha1: text(&f["hashes"]["sha1"]),
+        size: f["size"].as_u64().unwrap_or(0),
+        needs: needs.filter_map(|d| d["project_id"].as_str().map(Into::into)).collect(),
+    }))
+}
+
 /// Works out which Modrinth projects the player's own files are, so nothing gets installed twice.
 pub fn identify(store: &Store, id: &str) -> Res<Instance> {
     let inst = store.get(id)?;
     let all = jars(store, id);
-    let known: HashSet<&str> = inst.mods.values().map(|t| t.file.as_str()).collect();
+    let known: HashSet<&str> = inst.mods.values().filter(|t| t.folder.is_empty()).map(|t| t.file.as_str()).collect();
     let mut hashes = HashMap::new();
     for j in all.iter().filter(|j| !known.contains(j.file.as_str())) {
         hashes.extend(path(store, id, j).ok().and_then(|p| sha1_file(&p).ok()).map(|h| (h, j.file.clone())));
     }
     static UNKNOWN: Mutex<Vec<String>> = Mutex::new(vec![]);
     hashes.retain(|h, _| !UNKNOWN.lock().unwrap().contains(h));
-    let gone = inst.mods.values().any(|t| !all.iter().any(|j| j.file == t.file));
+    let gone = inst.mods.values().any(|t| !there(store, id, t));
     if hashes.is_empty() && !gone {
         return Ok(inst);
     }
@@ -311,7 +443,7 @@ pub fn identify(store: &Store, id: &str) -> Res<Instance> {
         post_json(&format!("{API}/version_files"), &ask).unwrap_or_default()
     };
     store.update(id, |i| {
-        i.mods.retain(|_, t| all.iter().any(|j| j.file == t.file));
+        i.mods.retain(|_, t| there(store, id, t));
         for (hash, file) in hashes {
             let project = found[&hash]["project_id"].as_str();
             if project.is_none() && found.is_object() {
@@ -323,17 +455,31 @@ pub fn identify(store: &Store, id: &str) -> Res<Instance> {
                     by_strata: false,
                     url: String::new(),
                     sha1: hash,
+                    folder: String::new(),
                 });
             }
         }
     })
 }
 
+/// Files made for several loaders also list what only the other loaders need.
+fn foreign(project: &str, loader: Loader) -> bool {
+    let Ok(v) = get_json(&format!("{API}/project/{}", enc(project))) else { return false };
+    let theirs: Vec<&str> = v["loaders"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    !theirs.is_empty() && !theirs.iter().any(|l| loader.slugs().contains(l))
+}
+
 /// Installs a mod and what it needs. `Ok(false)` means it has no version for this instance.
 pub fn install(store: &Store, task: &Task, id: &str, project: &str, by_strata: bool) -> Res<bool> {
+    add(store, task, id, project, Kind::Mod, by_strata)
+}
+/// The same for resource packs and shaders, which need nothing else.
+pub fn add(store: &Store, task: &Task, id: &str, project: &str, kind: Kind, by_strata: bool) -> Res<bool> {
     let inst = identify(store, id)?;
-    let fits = fits(&inst.version, can_use_mods(inst.loader)?);
-    let dir = folder(store, id);
+    if kind == Kind::Mod {
+        can_use_mods(inst.loader)?;
+    }
+    let dir = store.game_dir(id).join(kind.folder());
     let (mut todo, mut seen, mut jobs, mut new) = (vec![(project.to_string(), true)], HashSet::new(), vec![], vec![]);
     let mut wake = vec![];
     while let Some((p, main)) = todo.pop() {
@@ -343,44 +489,63 @@ pub fn install(store: &Store, task: &Task, id: &str, project: &str, by_strata: b
         }
         if let Some(t) = inst.mods.get(&p) {
             // Something the player asks for may need a mod they switched off.
-            if !by_strata {
+            if !by_strata && t.folder.is_empty() {
                 wake.push(t.file.clone());
             }
             continue;
         }
-        let all = get_json(&format!("{API}/project/{}/version?{fits}", enc(&p)))?;
-        let all = all.as_array().map(Vec::as_slice).unwrap_or_default();
-        let Some(v) = all.iter().find(|v| v["version_type"] == "release").or(all.first()) else {
+        let Some(pick) = best(store, &p, kind, Some((&inst.version, inst.loader)))? else {
             if main {
                 return Ok(false);
             }
-            return Err(format!("It needs {}, which has no version for Minecraft {}.", title(&p), inst.version));
+            if foreign(&p, inst.loader) {
+                continue;
+            }
+            let name = info(store, &p).map_or_else(|| title(&p), |i| i.title);
+            if by_strata {
+                // One mod that lags behind shouldn't keep a preset from starting.
+                crate::log::write(&format!("Left out {project}: it needs {name}, which doesn't fit"));
+                return Ok(false);
+            }
+            return Err(format!("It needs {name}, which has no version for Minecraft {}.", inst.version));
         };
-        let real = v["project_id"].as_str().ok_or("Modrinth sent an incomplete answer.")?.to_string();
-        if real != p && (inst.mods.contains_key(&real) || !seen.insert(real.clone())) {
+        if pick.project != p && (inst.mods.contains_key(&pick.project) || !seen.insert(pick.project.clone())) {
             continue;
         }
-        let files = v["files"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let f = files.iter().find(|f| f["primary"] == true).or(files.first());
-        let f = f.ok_or_else(|| format!("{} has no file to download.", title(&p)))?;
-        let (url, name) = (f["url"].as_str().unwrap_or(""), f["filename"].as_str().unwrap_or(""));
-        if !url.starts_with("https://cdn.modrinth.com/") || !name.ends_with(".jar") || name.contains(['/', '\\']) {
-            return Err(format!("{} points to an unexpected file, so it wasn't installed.", title(&p)));
+        let right = if kind == Kind::Mod { ".jar" } else { ".zip" };
+        if !pick.file.ends_with(right) || pick.file.contains(['/', '\\']) || pick.sha1.is_empty() {
+            return Err(format!("{} isn't a file Strata can check and install.", pick.file));
         }
-        let source = json!({ "url": url, "sha1": f["hashes"]["sha1"], "size": f["size"] });
-        jobs.push(Job::new(&source, inside(&dir, name)?)?);
-        let sha1 = f["hashes"]["sha1"].as_str().unwrap_or("").into();
-        new.push((real, Tracked { file: name.into(), by_strata, url: url.into(), sha1 }));
-        for d in v["dependencies"].as_array().into_iter().flatten().filter(|d| d["dependency_type"] == "required") {
-            todo.extend(d["project_id"].as_str().map(|p| (p.to_string(), false)));
-        }
+        let source = json!({ "url": pick.url, "sha1": pick.sha1, "size": pick.size });
+        jobs.push(Job::new(&source, inside(&dir, &pick.file)?)?);
+        let folder = if kind == Kind::Mod { String::new() } else { kind.folder().into() };
+        new.push((main, pick.project, Tracked { file: pick.file, by_strata, url: pick.url, sha1: pick.sha1, folder }));
+        todo.extend(pick.needs.into_iter().filter(|_| kind == Kind::Mod).map(|n| (n, false)));
     }
+    let before = if kind == Kind::Mod { jars(store, id) } else { vec![] };
     task.download(&store.tmp(), if by_strata { "Adding mods" } else { "Installing" }, jobs)?;
+    // The same mod may already be there from the other platform. Two copies stop many games from starting.
+    let ids: Vec<(Jar, String)> = before.into_iter().map(|j| (j.clone(), about(store, id, &j).id)).collect();
+    let mut keep = vec![];
+    for (main, project, t) in new {
+        let jar = Jar { file: t.file.clone(), on: true };
+        let own = if t.folder.is_empty() { about(store, id, &jar).id } else { String::new() };
+        let twin = ids.iter().find(|(j, i)| !own.is_empty() && *i == own && j.file != t.file && j.on);
+        match twin {
+            Some((old, _)) if main => toggle(store, id, &old.file, false)?,
+            Some(_) => {
+                let _ = fs::remove_file(path(store, id, &jar)?); // Downloaded a moment ago, and not needed after all.
+                continue;
+            }
+            None => {}
+        }
+        keep.push((project, t));
+    }
     let off: Vec<_> = jars(store, id).into_iter().filter(|j| !j.on).map(|j| j.file).collect();
     for file in wake.iter().filter(|f| off.contains(f)) {
         toggle(store, id, file, true)?;
     }
-    store.update(id, |i| i.mods.extend(new))?;
+    store.update(id, |i| i.mods.extend(keep))?;
     Ok(true)
 }
 
@@ -395,8 +560,11 @@ pub fn known_files(store: &Store, id: &str) -> Res<Vec<Job>> {
     let all = jars(store, id);
     let mut jobs = vec![];
     for t in inst.mods.values().filter(|t| !t.url.is_empty()) {
-        if let Some(j) = all.iter().find(|j| j.file == t.file) {
-            jobs.push(Job { url: t.url.clone(), path: path(store, id, j)?, sha1: Some(t.sha1.clone()), size: 0 });
+        let on = Jar { file: t.file.clone(), on: true };
+        let jar = if t.folder.is_empty() { all.iter().find(|j| j.file == t.file) } else { Some(&on) };
+        if let Some(j) = jar.filter(|_| there(store, id, t) && !t.sha1.is_empty()) {
+            let path = if t.folder.is_empty() { path(store, id, j)? } else { inside(&place(store, id, t), &t.file)? };
+            jobs.push(Job { url: t.url.clone(), path, sha1: Some(t.sha1.clone()), size: 0 });
         }
     }
     Ok(jobs)

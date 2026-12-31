@@ -37,6 +37,23 @@ export global Icons {
     out property <string> restore: "M4.5 6.500h7v7h-7zM7 6.500V4.500h6.500v6.500h-2";
     out property <string> folder: "M2.500 14V4.500h4.500l1.700 2h6.800V14z";
     out property <string> block: "M9 2.500 15 6v6l-6 3.500L3 12V6zM3 6l6 3.500L15 6M9 9.500v6";
+    out property <string> dots: "M3.800 8.200h1.600v1.600h-1.600zM8.200 8.200h1.600v1.600h-1.600zM12.600 8.200h1.600v1.600h-1.600z";
+    out property <string> right: "M7 4.500 11.500 9 7 13.500";
+    out property <string> check: "M4 9.500 7.500 13 14 5.500";
+    out property <string> undo: "M6.500 4 3.500 7l3 3M3.500 7h7a4 4 0 0 1 0 8H7";
+    out property <string> list: "M3 5h12M3 9h12M3 13h12";
+    out property <string> play: "M6 4v10l8-5z";
+    out property <string> pen: "M3.500 14.500 4 11.500 12 3.500l2.500 2.500-8 8z";
+    out property <string> image: "M2.500 4h13v10h-13zM2.500 12l4-4 3 3 2-2 4 4";
+    out property <string> copy: "M6 6h9v9H6zM3 12V3h9";
+    out property <string> out: "M9 11V3M5.500 6.500 9 3l3.500 3.500M3 11v4h12v-4";
+    out property <string> in: "M9 3v8M5.500 7.500 9 11l3.500-3.500M3 11v4h12v-4";
+    out property <string> gear: "M3 5h6M13 5h2M3 13h2M9 13h6M11 3.200v3.600M7 11.200v3.600";
+    out property <string> up: "M9 14V4M5 8l4-4 4 4";
+    out property <string> down-arrow: "M9 4v10M5 10l4 4 4-4";
+    out property <string> search: "M8 3a5 5 0 1 0 0 10a5 5 0 1 0 0-10M11.700 11.700 15 15";
+    out property <string> bars: "M4 15V9M9 15V3M14 15v-8";
+    out property <string> into: "M3 9h9M8.500 5.500 12 9l-3.500 3.500M15 4v10";
     out property <string> bin: "M3.500 5h11M7 5V3h4v2M5 5l.7 10h6.600L13 5";
 }
 
@@ -123,13 +140,14 @@ export component IconButton inherits Press {
     in property <bool> danger;
     // Hovered in a way only Windows knows about.
     in property <bool> lit;
+    in property <angle> turn;
     property <bool> bright: self.hover || lit;
     width: size;
     height: size;
     border-radius: Look.r(9px);
     background: bright ? (danger ? Look.alert : Look.fill3) : quiet ? transparent : Look.fill2;
     animate background { duration: Look.t(200ms); }
-    Icon { shape: root.icon; tint: root.quiet && !root.bright ? Look.dim : Look.text; }
+    Icon { transform-rotation: root.turn; animate transform-rotation { duration: Look.t(220ms); easing: Ease.soft; } shape: root.icon; tint: root.quiet && !root.bright ? Look.dim : Look.text; }
 }
 
 // The white main button. It fills as work moves along.
@@ -149,7 +167,7 @@ export component Go inherits Rectangle {
         enabled: root.enabled && !root.busy;
         height: root.size;
         width: root.width;
-        border-radius: Look.r(11px);
+        border-radius: Look.r(root.size > 50px ? 13px : 11px);
         background: root.enabled || root.busy ? #ffffff : #ffffff80;
         drop-shadow-color: self.hover ? #00000055 : #00000000;
         drop-shadow-blur: 22px;
@@ -167,13 +185,13 @@ export component Go inherits Rectangle {
             }
         }
         row := HorizontalLayout {
-            padding-left: root.size > 42px ? 32px : 20px;
+            padding-left: root.size > 50px ? 44px : root.size > 42px ? 32px : 20px;
             padding-right: self.padding-left;
             alignment: center;
             Text {
                 text: root.text;
                 color: Look.ink;
-                font-size: root.size > 42px ? 15px : 14px;
+                font-size: root.size > 50px ? 18px : root.size > 42px ? 15px : 14px;
                 font-weight: 700;
                 vertical-alignment: center;
                 accessible-role: none;
@@ -394,6 +412,7 @@ export component Field inherits Rectangle {
     in property <string> hint;
     in property <string> label: hint;
     in property <int> limit: 0;
+    in property <bool> hidden;
     in-out property <string> text <=> input.text;
     out property <bool> has-text-focus <=> input.has-focus;
     callback edited;
@@ -414,6 +433,7 @@ export component Field inherits Rectangle {
             x: 0px;
             width: parent.width;
             single-line: true;
+            input-type: root.hidden ? InputType.password : InputType.text;
             color: Look.text;
             selection-background-color: Look.accent;
             selection-foreground-color: Look.ink;
@@ -435,16 +455,23 @@ export component Scroll inherits Rectangle {
     in property <length> gap: 0px;
     // Stay at the end when more is added, unless the player scrolled up.
     in property <bool> follow;
+    // Without room for the bar, which then lies on top.
+    in property <bool> bare;
+    public function nudge(by: length) { flick.content-y = clamp(flick.content-y + by, min(0px, -root.room), 0px); }
+    public function reveal(top: length, tall: length) {
+        if (top + tall > flick.height - flick.content-y) { flick.content-y = max(flick.height - top - tall, min(0px, -root.room)); }
+        if (top < -flick.content-y) { flick.content-y = min(0px, -top); }
+    }
     property <bool> at-end: true;
     clip: true;
     flick := Flickable {
-        width: root.width - 14px;
+        width: root.width - (root.bare ? 0px : 14px);
         x: 0px;
         interactive: false;
         content-height: max(inner.preferred-height, self.height);
         content-width: self.width;
         inner := VerticalLayout {
-            width: root.width - 14px;
+            width: root.width - (root.bare ? 0px : 14px);
             alignment: start;
             spacing: root.gap;
             @children
@@ -630,5 +657,100 @@ export component Rise inherits Rectangle {
         animate y { duration: Look.t(root.on ? 620ms : 180ms); delay: Look.t(root.on ? 130ms + root.n * 55ms : 0ms); easing: Ease.soft; }
         animate opacity { duration: Look.t(root.on ? 420ms : 130ms); delay: Look.t(root.on ? 130ms + root.n * 55ms : 0ms); }
         @children
+    }
+}
+
+export global Art {
+    // The four presets first, then the scenes for the player's own instances.
+    out property <[image]> all: [
+        @image-url("../assets/pvp.jpg"), @image-url("../assets/skyblock.jpg"), @image-url("../assets/bedwars.jpg"), @image-url("../assets/survival.jpg"),
+        @image-url("../assets/dawn.jpg"), @image-url("../assets/cherry.jpg"), @image-url("../assets/island.jpg"),
+        @image-url("../assets/autumn.jpg"), @image-url("../assets/valley.jpg"), @image-url("../assets/frost.jpg"),
+    ];
+    // The last six again, made for the small cards, where the big ones would shimmer.
+    out property <[image]> small: [
+        @image-url("../assets/dawn-small.jpg"), @image-url("../assets/cherry-small.jpg"), @image-url("../assets/island-small.jpg"),
+        @image-url("../assets/autumn-small.jpg"), @image-url("../assets/valley-small.jpg"), @image-url("../assets/frost-small.jpg"),
+    ];
+    // Where the interesting part of each picture is, from left to right.
+    out property <[float]> focus: [0.44, 0.37, 0.46, 0.4, 0.24, 0.66, 0.5, 0.8, 0.6, 0.5];
+}
+
+// Pages lie side by side in the order of the tabs, so going right brings the next one in from the right.
+export component Page inherits Rectangle {
+    in property <int> place;
+    in property <int> current;
+    out property <bool> on: place == current;
+    // Stays until it has faded out, so its content can leave with it.
+    out property <bool> alive: on || self.opacity > 0;
+    visible: self.opacity > 0;
+    opacity: on ? 1 : 0;
+    x: on ? 0px : place < current ? -90px : 90px;
+    y: 62px;
+    animate opacity { duration: Look.t(on ? 360ms : 170ms); delay: Look.t(on ? 70ms : 0ms); }
+    animate x { duration: Look.t(on ? 560ms : 260ms); easing: Ease.soft; }
+}
+
+export component Heading inherits Text {
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.6px;
+}
+
+export component Dialog inherits Rectangle {
+    in property <bool> on;
+    in property <length> wide: 410px;
+    in property <string> title;
+    callback dismissed;
+    visible: self.opacity > 0;
+    opacity: on ? 1 : 0;
+    background: #0a0d1199;
+    animate opacity { duration: Look.t(250ms); }
+    TouchArea { clicked => { root.dismissed(); } }
+    Rectangle {
+        y: (parent.height - self.height) / 2 + (root.on ? 0px : 16px);
+        width: root.wide;
+        height: inner.preferred-height;
+        border-radius: Look.r(16px);
+        background: Look.panel;
+        drop-shadow-blur: 70px;
+        drop-shadow-offset-y: 24px;
+        drop-shadow-color: #00000088;
+        animate y { duration: Look.t(400ms); easing: Ease.soft; }
+        TouchArea { }
+        inner := VerticalLayout {
+            padding: 20px;
+            Heading { text: root.title; wrap: word-wrap; }
+            @children
+        }
+    }
+}
+
+export component Label inherits VerticalLayout {
+    in property <string> text;
+    padding-top: 15px;
+    padding-bottom: 6px;
+    Text { text: root.text; font-weight: 600; }
+}
+
+// One of our scenes, or the player's own picture, always filling its frame.
+export component Picture inherits Rectangle {
+    in property <int> art;
+    in property <image> own;
+    in property <bool> has-own;
+    in property <bool> small;
+    in property <float> grow: 1;
+    clip: true;
+    shown := Image {
+        property <float> zoom: root.grow;
+        property <length> least: root.height * 16 / 9;
+        width: max(root.width, least) * zoom;
+        height: max(root.height, root.width * 9 / 16) * zoom;
+        x: root.has-own ? (root.width - self.width) / 2 : clamp(root.width / 2 - self.width * Art.focus[root.art], root.width - self.width, 0px);
+        y: (root.height - self.height) * 0.5;
+        source: root.has-own ? root.own : root.small && root.art >= 4 ? Art.small[root.art - 4] : Art.all[root.art];
+        image-fit: cover;
+        accessible-role: none;
+        animate zoom { duration: Look.t(800ms); easing: Ease.soft; }
     }
 }

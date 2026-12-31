@@ -1,0 +1,4 @@
+version:5023
+guiScale:3
+autoJump:false
+tutorialStep:none

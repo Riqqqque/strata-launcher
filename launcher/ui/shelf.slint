@@ -1,0 +1,851 @@
+// The home screen, the player's instances with their folders and sections, and what belongs to arranging them.
+import { Look, Ease, Icons, Icon, Press, Button, IconButton, Go, Choice, Field, Scroll, Dropdown, Rise, Heading, Label, Dialog, Picture } from "parts.slint";
+
+// kind: 0 instance, 1 folder, 2 section heading, 3 the empty card that makes a new one
+export struct Tile {
+    id: string, kind: int, name: string, tag: string, x: length, y: length, w: length, h: length,
+    art: int, own: image, has-own: bool, running: bool, moddable: bool, count: string, closed: bool, gone: bool,
+}
+export struct Crumb { id: string, name: string }
+export struct MenuItem { id: string, text: string, icon: string, danger: bool, line: bool, more: bool, on: bool }
+
+export global Shelf {
+    in property <[Tile]> tiles;
+    in property <length> tall;
+    in property <[Crumb]> crumbs;
+    in property <string> note;
+    in-out property <int> sort;
+    in-out property <string> query;
+    in property <bool> can-undo;
+    // While the window changes size, things follow at once instead of gliding.
+    in property <bool> still;
+    // Scrolls to something new. Negative for nothing.
+    in-out property <length> look-at: -1px;
+
+    // Dragging. The id of what is held, where the pointer is in the window, and what letting go would do.
+    in-out property <string> held;
+    in-out property <Tile> held-tile;
+    in-out property <length> hand-x;
+    in-out property <length> hand-y;
+    in-out property <string> into;
+    in-out property <string> crumb: "-";
+    in-out property <bool> line;
+    in-out property <length> line-x;
+    in-out property <length> line-y;
+    in-out property <length> line-h;
+    callback hold(string);
+    callback drag(length, length);
+    callback let-go;
+
+    callback resized(length);
+    callback open(string);
+    callback fold(string);
+    callback menu(string, length, length);
+    callback searched(string);
+    callback sorted(int);
+    callback undo;
+    callback play(string);
+    callback cancel;
+    callback mods(string);
+    callback show(string);
+    callback new-menu(length, length);
+}
+
+export global Menu {
+    in-out property <bool> on;
+    in-out property <length> x;
+    in-out property <length> y;
+    in property <string> title;
+    in property <[MenuItem]> items;
+    in-out property <int> at: -1;
+    callback picked(string);
+}
+
+export struct Shot { art: int, own: image, has-own: bool }
+
+export global Home {
+    // 0 nothing played yet, 1 an instance, 2 what was played last is gone
+    in property <int> state;
+    in property <string> id;
+    in property <string> name;
+    in property <string> note;
+    in property <string> line;
+    in property <string> play-text: "Play";
+    // Two pictures, so one can fade into the next. `second` says which one is shown.
+    in property <Shot> a;
+    in property <Shot> b;
+    in property <bool> second;
+    in property <bool> running;
+    in property <bool> moddable;
+    in property <[Tile]> others;
+    callback pick(string);
+    callback not-now;
+    callback presets;
+    callback create;
+    callback import;
+}
+
+// A small button with three dots that opens the same menu as a right click.
+component Dots inherits IconButton {
+    in property <string> item;
+    size: 30px;
+    quiet: true;
+    icon: Icons.dots;
+    label: "More options";
+    clicked => { Shelf.menu(root.item, self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
+}
+
+// Everything that can be held shares this: a click, a right click, and dragging once the pointer has really moved.
+component Holdable inherits TouchArea {
+    in property <Tile> tile;
+    property <bool> moved-far;
+    callback tapped;
+    mouse-cursor: Shelf.held != "" ? grabbing : pointer;
+    pointer-event(e) => {
+        if (e.kind == PointerEventKind.down) { root.moved-far = false; }
+        if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+            Shelf.menu(root.tile.id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        }
+        if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && Shelf.held != "") { Shelf.let-go(); }
+        if (e.kind == PointerEventKind.cancel && Shelf.held != "") { Shelf.held = ""; }
+    }
+    moved => {
+        if (self.pressed && Shelf.query == "" && !root.moved-far && (abs(self.mouse-x - self.pressed-x) > 6px || abs(self.mouse-y - self.pressed-y) > 6px)) {
+            root.moved-far = true;
+            Shelf.held-tile = root.tile;
+            Shelf.hand-x = self.absolute-position.x + self.mouse-x;
+            Shelf.hand-y = self.absolute-position.y + self.mouse-y;
+            Shelf.hold(root.tile.id);
+        }
+        if (self.pressed && Shelf.held != "") {
+            Shelf.hand-x = self.absolute-position.x + self.mouse-x;
+            Shelf.hand-y = self.absolute-position.y + self.mouse-y;
+            Shelf.drag(root.tile.x + self.mouse-x, root.tile.y + self.mouse-y);
+        }
+    }
+    clicked => { if (!root.moved-far) { root.tapped(); } }
+}
+
+component InstanceTile inherits Rectangle {
+    in property <Tile> tile;
+    in property <bool> busy;
+    in property <string> busy-text;
+    in property <float> busy-part;
+    border-radius: Look.r(13px);
+    clip: true;
+    background: over.has-hover ? #ffffff2b : Look.fill;
+    animate background { duration: Look.t(260ms); easing: ease-out; }
+    // Everything sits inside, so moving onto a button still counts as being on the card.
+    over := Holdable {
+        tile: root.tile;
+        tapped => { Shelf.show(root.tile.id); }
+        Rectangle {
+            y: 0px;
+            height: 86px;
+            clip: true;
+            Picture {
+                small: true;
+                grow: over.has-hover ? 1.09 : 1;
+                art: root.tile.art;
+                own: root.tile.own;
+                has-own: root.tile.has-own;
+            }
+            Rectangle {
+                background: @linear-gradient(200deg, #0c1016a0 0%, #0c101600 45%);
+                opacity: over.has-hover ? 1 : 0;
+                animate opacity { duration: Look.t(260ms); }
+            }
+        }
+        VerticalLayout {
+            y: 86px;
+            height: parent.height - 86px;
+            padding: 13px;
+            padding-top: 11px;
+            Text { text: root.tile.name; font-size: 14px; font-weight: 700; overflow: elide; }
+            Text { text: root.busy ? root.busy-text : root.tile.tag; color: Look.dim; overflow: elide; }
+            Rectangle { height: 10px; }
+            HorizontalLayout {
+                spacing: 5px;
+                alignment: start;
+                Button {
+                    height: 32px;
+                    pad: 14px;
+                    text: root.busy ? "Cancel" : root.tile.running ? "Running" : "Play";
+                    enabled: !root.tile.running;
+                    clicked => { if (root.busy) { Shelf.cancel(); } else { Shelf.play(root.tile.id); } }
+                }
+                if root.tile.moddable: Button { height: 32px; pad: 14px; text: "Mods"; clicked => { Shelf.mods(root.tile.id); } }
+            }
+        }
+        Dots {
+            x: parent.width - self.width - 9px;
+            y: parent.height - self.height - 14px;
+            item: root.tile.id;
+        }
+        if root.busy: Rectangle {
+            x: 0px;
+            y: parent.height - 3px;
+            height: 3px;
+            width: parent.width * root.busy-part;
+            background: Look.accent;
+            animate width { duration: Look.t(260ms); easing: ease-out; }
+        }
+    }
+}
+
+component FolderTile inherits Rectangle {
+    in property <Tile> tile;
+    property <bool> target: Shelf.into == tile.id;
+    border-radius: Look.r(13px);
+    background: target ? #cfe4f733 : over.has-hover ? #ffffff2b : Look.fill;
+    border-width: 2px;
+    border-color: target ? Look.accent : #cfe4f700;
+    animate background, border-color { duration: Look.t(180ms); }
+    over := Holdable {
+        tile: root.tile;
+        tapped => { Shelf.open(root.tile.id); }
+        HorizontalLayout {
+            padding-left: 15px;
+            padding-right: 9px;
+            spacing: 13px;
+            VerticalLayout {
+                alignment: center;
+                Icon { shape: Icons.folder; width: 22px; height: 22px; tint: root.target ? Look.accent : Look.text; }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text { text: root.tile.name; font-size: 14px; font-weight: 700; overflow: elide; }
+                Text { text: root.tile.count; font-size: 12.5px; color: Look.dim; overflow: elide; }
+            }
+            VerticalLayout { alignment: center; Dots { item: root.tile.id; } }
+        }
+    }
+}
+
+component SectionTile inherits Rectangle {
+    in property <Tile> tile;
+    property <bool> target: Shelf.into == tile.id;
+    border-radius: Look.r(9px);
+    background: target ? #cfe4f733 : over.has-hover ? Look.fill : #ffffff00;
+    animate background { duration: Look.t(180ms); }
+    over := Holdable {
+        tile: root.tile;
+        tapped => { Shelf.fold(root.tile.id); }
+        HorizontalLayout {
+            padding-left: 4px;
+            padding-right: 4px;
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    shape: Icons.right;
+                    tint: Look.dim;
+                    transform-rotation: root.tile.closed ? 0deg : 90deg;
+                    animate transform-rotation { duration: Look.t(260ms); easing: Ease.soft; }
+                }
+            }
+            Text { text: root.tile.name; font-size: 16px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+            Text { text: root.tile.count; font-size: 12.5px; color: Look.dim; vertical-alignment: center; horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; Dots { item: root.tile.id; } }
+        }
+    }
+    if root.tile.gone && !root.tile.closed: Text {
+        x: 28px;
+        y: root.height + 12px;
+        text: "Empty. Drag instances here.";
+        color: #ffffff80;
+        font-size: 12.5px;
+    }
+}
+
+export component ShelfView inherits Rectangle {
+    in property <string> busy-id;
+    in property <string> busy-text;
+    in property <float> busy-part;
+
+    // The path, or the title at the top
+    HorizontalLayout {
+        x: 20px;
+        y: 8px;
+        width: parent.width - 40px;
+        height: 37px;
+        spacing: 8px;
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+            for c[i] in Shelf.crumbs: HorizontalLayout {
+                if i > 0: VerticalLayout { alignment: center; padding-left: 2px; padding-right: 2px; Icon { shape: Icons.right; tint: Look.dim; } }
+                step := Press {
+                    property <bool> last: i == Shelf.crumbs.length - 1;
+                    // Things can be dropped on the path to take them out of a folder.
+                    property <bool> under: Shelf.held != "" && !last
+                        && Shelf.hand-x >= self.absolute-position.x && Shelf.hand-x < self.absolute-position.x + self.width
+                        && Shelf.hand-y >= self.absolute-position.y - 10px && Shelf.hand-y < self.absolute-position.y + self.height + 10px;
+                    changed under => { Shelf.crumb = self.under ? c.id : "-"; }
+                    label: c.name;
+                    enabled: !last;
+                    border-radius: Look.r(9px);
+                    background: under ? #cfe4f733 : self.hover ? Look.fill2 : #ffffff00;
+                    animate background { duration: Look.t(160ms); }
+                    clicked => { Shelf.open(c.id); }
+                    HorizontalLayout {
+                        padding-left: i == 0 && step.last ? 0px : 8px;
+                        padding-right: 8px;
+                        Heading { text: c.name; color: step.last ? Look.text : Look.dim; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+        if Shelf.can-undo: IconButton { size: 37px; icon: Icons.undo; label: "Undo the last change"; clicked => { Shelf.undo(); } }
+        find := Field {
+            width: 190px;
+            height: 37px;
+            hint: "Search instances";
+            text <=> Shelf.query;
+            edited => { Shelf.searched(self.text); }
+        }
+        Dropdown {
+            label: "Sort by";
+            options: ["My order", "Last played", "Name", "Newest"];
+            current: Shelf.sort;
+            list-width: 150px;
+            picked(i) => { Shelf.sorted(i); }
+        }
+        new := Go { size: 37px; text: "New"; clicked => { Shelf.new-menu(self.absolute-position.x + self.width - 230px, self.absolute-position.y + 43px); } }
+    }
+    Text { x: 20px; y: 52px; text: Shelf.note; color: Look.dim; font-size: 12.5px; }
+
+    // Right click on empty room
+    TouchArea {
+        y: 58px;
+        height: parent.height - 58px;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+                Shelf.new-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    scroll := Scroll {
+        x: 20px;
+        y: 60px + (Shelf.note != "" ? 14px : 0px);
+        width: parent.width - 26px;
+        height: parent.height - self.y - 8px;
+        grid := Rectangle {
+            height: Shelf.tall;
+            property <length> wide: self.width;
+            changed wide => { Shelf.resized(self.wide); }
+            init => { Shelf.resized(self.width); }
+            for t[i] in Shelf.tiles: Rectangle {
+                property <bool> shown;
+                property <bool> settled;
+                init => { shown = true; }
+                x: t.x;
+                y: t.y;
+                width: t.w;
+                height: t.h;
+                opacity: !shown && Look.motion ? 0 : Shelf.held == t.id ? 0.3 : 1;
+                animate opacity { duration: Look.t(280ms); }
+                // Things glide to their new place instead of jumping.
+                animate x, y { duration: Shelf.still ? 0ms : Look.t(420ms); easing: Ease.soft; }
+                if t.kind == 0: InstanceTile {
+                    tile: t;
+                    busy: root.busy-id == t.id;
+                    busy-text: root.busy-text;
+                    busy-part: root.busy-part;
+                }
+                if t.kind == 1: FolderTile { tile: t; }
+                if t.kind == 2: SectionTile { tile: t; }
+                if t.kind == 3: Press {
+                    label: "New instance";
+                    border-radius: Look.r(13px);
+                    border-width: 1.5px;
+                    border-color: self.hover ? #ffffff60 : #ffffff30;
+                    animate border-color { duration: Look.t(200ms); }
+                    clicked => { Home.create(); }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        HorizontalLayout { alignment: center; Icon { shape: Icons.plus; } }
+                        Text { text: "New instance"; font-weight: 600; horizontal-alignment: center; accessible-role: none; }
+                    }
+                }
+            }
+            // Where it would go
+            if Shelf.held != "" && Shelf.line: Rectangle {
+                x: Shelf.line-h > 0px ? Shelf.line-x - 1.5px : 0px;
+                y: Shelf.line-y;
+                width: Shelf.line-h > 0px ? 3px : parent.width;
+                height: Shelf.line-h > 0px ? Shelf.line-h : 3px;
+                border-radius: 1.5px;
+                background: Look.accent;
+            }
+        }
+    }
+    property <length> look-at: Shelf.look-at;
+    changed look-at => { if (self.look-at >= 0px) { scroll.reveal(self.look-at, 90px); Shelf.look-at = -1px; } }
+    // Holding something near an edge scrolls.
+    Timer {
+        running: Shelf.held != "";
+        interval: 16ms;
+        triggered => {
+            if (Shelf.hand-y < scroll.absolute-position.y + 36px) { scroll.nudge(9px); }
+            if (Shelf.hand-y > scroll.absolute-position.y + scroll.height - 36px) { scroll.nudge(-9px); }
+            Shelf.drag(Shelf.hand-x - grid.absolute-position.x, Shelf.hand-y - grid.absolute-position.y);
+        }
+    }
+}
+
+// What the pointer carries while dragging.
+export component Held inherits Rectangle {
+    visible: Shelf.held != "";
+    x: Shelf.hand-x - 22px;
+    y: Shelf.hand-y + 12px;
+    width: 216px;
+    height: 58px;
+    border-radius: Look.r(13px);
+    background: #2f353e;
+    border-width: 1px;
+    border-color: #ffffff30;
+    drop-shadow-blur: 34px;
+    drop-shadow-offset-y: 12px;
+    drop-shadow-color: #00000099;
+    HorizontalLayout {
+        padding: 9px;
+        spacing: 11px;
+        Rectangle {
+            width: 58px;
+            border-radius: Look.r(8px);
+            clip: true;
+            background: Look.fill2;
+            if Shelf.held-tile.kind == 0: Picture { small: true; art: Shelf.held-tile.art; own: Shelf.held-tile.own; has-own: Shelf.held-tile.has-own; }
+            if Shelf.held-tile.kind != 0: Icon { shape: Shelf.held-tile.kind == 1 ? Icons.folder : Icons.list; width: 20px; height: 20px; }
+        }
+        Text { text: Shelf.held-tile.name; font-weight: 700; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+    }
+}
+
+// One menu for everything, opened by a right click or the three dots.
+export component MenuView inherits Rectangle {
+    property <length> wide: 230px;
+    property <length> high: list.preferred-height;
+    visible: Menu.on || panel.opacity > 0;
+    TouchArea {
+        enabled: Menu.on;
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { Menu.on = false; } }
+    }
+    panel := Rectangle {
+        property <length> top: max(8px, min(Menu.y, root.height - self.height - 8px));
+        x: max(8px, min(Menu.x, root.width - root.wide - 8px));
+        y: Menu.on ? top : top - 8px;
+        width: root.wide;
+        height: min(root.high, root.height - 16px);
+        border-radius: Look.r(12px);
+        background: #262b33;
+        border-width: 1px;
+        border-color: Look.line;
+        drop-shadow-blur: 40px;
+        drop-shadow-offset-y: 14px;
+        drop-shadow-color: #000000a0;
+        opacity: Menu.on ? 1 : 0;
+        animate opacity { duration: Look.t(130ms); }
+        animate y { duration: Look.t(200ms); easing: Ease.soft; }
+        TouchArea { }
+        Scroll {
+            width: parent.width;
+            height: parent.height;
+            bare: true;
+            list := VerticalLayout {
+                padding: 6px;
+                if Menu.title != "": Text { height: 28px; text: "  " + Menu.title; color: Look.dim; font-size: 12.5px; vertical-alignment: center; overflow: elide; }
+                for m[i] in Menu.items: VerticalLayout {
+                    if m.line: Rectangle { height: 11px; Rectangle { height: 1px; background: Look.line; } }
+                    Press {
+                        height: 33px;
+                        ring: -3px;
+                        label: m.text;
+                        accessible-role: button;
+                        border-radius: Look.r(7px);
+                        background: self.hover || Menu.at == i ? (m.danger ? Look.alert : Look.fill2) : #ffffff00;
+                        clicked => { Menu.picked(m.id); }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 8px;
+                            spacing: 10px;
+                            VerticalLayout { alignment: center; Icon { shape: m.icon; width: 16px; height: 16px; tint: Look.dim; } }
+                            Text { text: m.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; accessible-role: none; }
+                            if m.more || m.on: VerticalLayout { alignment: center; Icon { shape: m.on ? Icons.check : Icons.right; width: 15px; height: 15px; tint: Look.dim; } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The picture of the instance played last, over the whole window.
+export component HomeArt inherits Rectangle {
+    in property <bool> on;
+    in property <bool> front;
+    visible: self.opacity > 0;
+    opacity: on ? 1 : 0;
+    clip: true;
+    animate opacity { duration: Look.t(420ms); }
+    Picture {
+        grow: root.front ? 1 : 1.06;
+        art: Home.a.art;
+        own: Home.a.own;
+        has-own: Home.a.has-own;
+    }
+    Picture {
+        visible: self.opacity > 0;
+        opacity: Home.second ? 1 : 0;
+        animate opacity { duration: Look.t(420ms); }
+        grow: root.front ? 1 : 1.06;
+        art: Home.b.art;
+        own: Home.b.own;
+        has-own: Home.b.has-own;
+    }
+    Rectangle { background: @linear-gradient(0deg, #0c1016f0 0%, #0c101600 62%); }
+    Rectangle { background: @linear-gradient(90deg, #0c1016a0 0%, #0c101600 55%); }
+}
+
+export component HomeView inherits Rectangle {
+    in property <bool> on;
+    in property <string> busy-id;
+    in property <string> busy-text;
+    in property <float> busy-part;
+    property <bool> busy: busy-id != "" && busy-id == Home.id;
+    visible: self.on || words.opacity > 0;
+    words := Rectangle {
+        opacity: root.on ? 1 : 0;
+        animate opacity { duration: Look.t(root.on ? 200ms : 140ms); }
+        VerticalLayout {
+            x: 34px;
+            width: min(parent.width - 68px, 760px);
+            height: parent.height;
+            alignment: end;
+            padding-bottom: 34px;
+            Rise {
+                on: root.on;
+                n: 0;
+                Text { text: Home.note; font-size: 14.5px; font-weight: 600; color: #ffffffd0; }
+            }
+            Rise {
+                on: root.on;
+                n: 1;
+                from: 36px;
+                Text {
+                    text: Home.name;
+                    font-size: Home.name.character-count > 26 ? 38px : Home.name.character-count > 15 ? 50px : 68px;
+                    font-weight: 700;
+                    letter-spacing: -1.8px;
+                    wrap: word-wrap;
+                }
+            }
+            Rise {
+                on: root.on;
+                n: 2;
+                Text { text: Home.line; font-size: 14.5px; color: #ffffffd0; wrap: word-wrap; }
+            }
+            Rectangle { height: 22px; }
+            Rise {
+                on: root.on;
+                n: 3;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 9px;
+                    Go {
+                        size: 58px;
+                        text: root.busy ? root.busy-text : Home.running ? "Running" : Home.play-text;
+                        busy: root.busy;
+                        progress: root.busy-part;
+                        enabled: root.on && !Home.running;
+                        clicked => { if (Home.state == 0) { Home.presets(); } else { Shelf.play(Home.id); } }
+                    }
+                    if root.busy: Button { height: 58px; pad: 22px; border-radius: Look.r(13px); text: "Cancel"; clicked => { Shelf.cancel(); } }
+                    if !root.busy && Home.state == 1 && Home.moddable: Button { height: 58px; pad: 22px; border-radius: Look.r(13px); text: "Mods"; clicked => { Shelf.mods(Home.id); } }
+                    if !root.busy && Home.state == 1: dots := IconButton {
+                        size: 58px;
+                        border-radius: Look.r(13px);
+                        icon: Icons.dots;
+                        label: "More options";
+                        clicked => { Shelf.menu(Home.id, self.absolute-position.x, self.absolute-position.y - 330px); }
+                    }
+                    if Home.state == 0: Button { height: 58px; pad: 22px; border-radius: Look.r(13px); text: "New instance"; clicked => { Home.create(); } }
+                    if Home.state == 0: Button { height: 58px; pad: 22px; border-radius: Look.r(13px); text: "Import a modpack"; clicked => { Home.import(); } }
+                    if Home.state == 2: Button { height: 58px; pad: 22px; border-radius: Look.r(13px); text: "Not now"; clicked => { Home.not-now(); } }
+                }
+            }
+        }
+        // What was played before that
+        if Home.others.length > 0 && root.width > 1000px: VerticalLayout {
+            x: parent.width - self.width - 28px;
+            width: 218px;
+            height: parent.height;
+            alignment: end;
+            spacing: 8px;
+            padding-bottom: 34px;
+            Text { text: "Before that"; font-size: 12.5px; color: #ffffffb0; }
+            for o[i] in Home.others: Rise {
+                on: root.on;
+                n: i + 2;
+                Press {
+                    height: 58px;
+                    label: "Show " + o.name;
+                    border-radius: Look.r(13px);
+                    background: self.hover ? #3b424dd9 : #20262ecc;
+                    animate background { duration: Look.t(220ms); }
+                    clicked => { Home.pick(o.id); }
+                    HorizontalLayout {
+                        padding: 8px;
+                        spacing: 11px;
+                        Rectangle {
+                            width: 62px;
+                            border-radius: Look.r(8px);
+                            clip: true;
+                            Picture { small: true; art: o.art; own: o.own; has-own: o.has-own; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Text { text: o.name; font-weight: 700; overflow: elide; accessible-role: none; }
+                            Text { text: o.tag; font-size: 12.5px; color: Look.dim; overflow: elide; accessible-role: none; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// state: 0 off, 1 on, 2 some of it
+export struct FileRow { path: string, name: string, depth: int, folder: bool, open: bool, size: string, state: int }
+export global Extra {
+    // Giving something a name
+    in-out property <bool> naming;
+    in property <string> name-title;
+    in-out property <string> name-text;
+    in property <string> name-yes: "Save";
+    in-out property <string> name-problem;
+    callback named(string);
+
+    // Choosing a picture
+    in-out property <bool> choosing;
+    in property <string> art-title;
+    in-out property <int> art-now;
+    callback art-picked(int);
+    callback art-file(bool);
+
+    // Opening a modpack
+    in-out property <bool> importing;
+    in-out property <string> import-name;
+    in property <string> import-line;
+    in property <string> import-more;
+    in property <string> import-warning;
+    in property <bool> import-able: true;
+    callback import-now(string);
+    callback import-cancel;
+
+    // Making one
+    in property <string> export-of;
+    in-out property <string> pack-name;
+    in-out property <string> pack-version;
+    in-out property <string> pack-author;
+    in-out property <string> pack-summary;
+    in-out property <int> format;
+    in property <string> format-about;
+    in property <[FileRow]> files;
+    in property <string> files-note;
+    callback dropped(string);
+    in property <bool> exporting;
+    in property <string> export-text;
+    in property <float> export-part;
+    callback format-picked(int);
+    callback tick(string);
+    callback unfold(string);
+    callback export-now;
+    callback export-cancel;
+}
+
+export component NameDialog inherits Dialog {
+    on: Extra.naming;
+    title: Extra.name-title;
+    dismissed => { Extra.naming = false; }
+    changed on => { if (self.on) { name.text = Extra.name-text; name.take-focus(); } }
+    VerticalLayout {
+        padding-top: 14px;
+        name := Field { hint: "Name"; limit: 40; accepted => { Extra.named(self.text); } }
+        if Extra.name-problem != "": Text { height: 30px; text: Extra.name-problem; color: #ff9d92; font-weight: 600; vertical-alignment: bottom; }
+    }
+    HorizontalLayout {
+        padding-top: 20px;
+        spacing: 8px;
+        alignment: end;
+        VerticalLayout { alignment: center; Button { text: "Cancel"; height: 40px; clicked => { Extra.naming = false; } } }
+        Go { size: 40px; text: Extra.name-yes; clicked => { Extra.named(name.text); } }
+    }
+}
+
+export component ArtDialog inherits Dialog {
+    on: Extra.choosing;
+    wide: 652px;
+    title: Extra.art-title;
+    dismissed => { Extra.choosing = false; }
+    Rectangle { height: 14px; }
+    Rectangle {
+        height: 2 * 78px;
+        for n in 10: Press {
+            x: mod(n, 5) * 123px;
+            y: floor(n / 5) * 78px;
+            width: 115px;
+            height: 70px;
+            label: "Scene " + (n + 1);
+            border-radius: Look.r(10px);
+            clip: true;
+            clicked => { Extra.art-picked(n); }
+            Picture { small: true; grow: parent.hover ? 1.08 : 1; art: n; }
+            Rectangle {
+                border-radius: parent.border-radius;
+                border-width: 3px;
+                border-color: Extra.art-now == n ? #ffffff : #ffffff00;
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-top: 14px;
+        spacing: 8px;
+        VerticalLayout { alignment: center; Button { text: "Choose a picture"; height: 40px; clicked => { Extra.art-file(false); } } }
+        VerticalLayout { alignment: center; Button { text: "Use a screenshot"; height: 40px; clicked => { Extra.art-file(true); } } }
+        Rectangle { horizontal-stretch: 1; }
+        Go { size: 40px; text: "Done"; clicked => { Extra.choosing = false; } }
+    }
+}
+
+export component ImportDialog inherits Dialog {
+    on: Extra.importing;
+    wide: 470px;
+    title: "Import this modpack?";
+    dismissed => { Extra.import-cancel(); }
+    changed on => { if (self.on) { name.text = Extra.import-name; name.take-focus(); } }
+    Label { text: "Name"; }
+    name := Field { hint: "My modpack"; limit: 40; accepted => { Extra.import-now(self.text); } }
+    VerticalLayout {
+        padding-top: 14px;
+        spacing: 3px;
+        Text { text: Extra.import-line; font-weight: 600; wrap: word-wrap; }
+        Text { text: Extra.import-more; color: Look.dim; wrap: word-wrap; }
+        if Extra.import-warning != "": Text { text: Extra.import-warning; color: #f2d38b; wrap: word-wrap; }
+    }
+    HorizontalLayout {
+        padding-top: 20px;
+        spacing: 8px;
+        alignment: end;
+        VerticalLayout { alignment: center; Button { text: "Cancel"; height: 40px; clicked => { Extra.import-cancel(); } } }
+        Go { size: 40px; text: "Import"; enabled: Extra.import-able; clicked => { Extra.import-now(name.text); } }
+    }
+}
+
+component Tick inherits Rectangle {
+    in property <int> state;
+    width: 18px;
+    height: 18px;
+    border-radius: Look.r(5px);
+    background: state == 0 ? #ffffff00 : #ffffff;
+    border-width: 1.5px;
+    border-color: state == 0 ? #ffffff60 : #ffffff;
+    animate background, border-color { duration: Look.t(140ms); }
+    if root.state == 1: Icon { shape: Icons.check; tint: Look.ink; width: 14px; height: 14px; }
+    if root.state == 2: Rectangle { width: 8px; height: 2px; background: Look.ink; }
+}
+
+export component ExportView inherits Rectangle {
+    callback back;
+    HorizontalLayout {
+        x: 20px;
+        y: 8px;
+        width: parent.width - 40px;
+        height: 38px;
+        spacing: 8px;
+        IconButton { size: 37px; icon: Icons.back; label: "Back"; clicked => { root.back(); } }
+        Rectangle { width: 4px; }
+        VerticalLayout { alignment: center; horizontal-stretch: 1; Heading { text: "Export " + Extra.export-of; overflow: elide; } }
+        if Extra.exporting: VerticalLayout { alignment: center; Button { text: "Cancel"; clicked => { Extra.export-cancel(); } } }
+        VerticalLayout {
+            alignment: center;
+            Go { size: 37px; text: Extra.exporting ? Extra.export-text : "Export"; busy: Extra.exporting; progress: Extra.export-part; clicked => { Extra.export-now(); } }
+        }
+    }
+    VerticalLayout {
+        x: 20px;
+        y: 58px;
+        width: (parent.width - 64px) * 0.46;
+        height: self.preferred-height;
+        Label { text: "Format"; }
+        Choice {
+            options: ["Modrinth", "CurseForge", "Prism", "Copy", "List"];
+            pad: 9px;
+            current: Extra.format;
+            picked(i) => { Extra.format-picked(i); }
+        }
+        VerticalLayout {
+            padding-top: 8px;
+            Text { height: 52px; text: Extra.format-about; color: Look.dim; font-size: 12.5px; wrap: word-wrap; }
+        }
+        Label { text: "Pack name"; }
+        Field { hint: "My modpack"; label: "Pack name"; limit: 60; text <=> Extra.pack-name; }
+        HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout { width: 110px; Label { text: "Version"; } Field { hint: "1.0.0"; label: "Version"; limit: 24; text <=> Extra.pack-version; } }
+            VerticalLayout { horizontal-stretch: 1; Label { text: "Author"; } Field { hint: "Your name"; label: "Author"; limit: 40; text <=> Extra.pack-author; } }
+        }
+        Label { text: "Summary"; }
+        Field { hint: "One line about the pack"; label: "Summary"; limit: 160; text <=> Extra.pack-summary; }
+    }
+    files := Rectangle {
+        x: 20px + (parent.width - 64px) * 0.46 + 24px;
+        y: 58px;
+        width: parent.width - self.x - 6px;
+        height: parent.height - self.y - 10px;
+        Text { x: 0px; y: 15px; text: "What goes in"; font-weight: 600; }
+        Text { x: parent.width - self.width - 16px; y: 15px; text: Extra.files-note; color: Look.dim; font-size: 12.5px; }
+        Scroll {
+            x: 0px;
+            y: 40px;
+            height: parent.height - 40px;
+            for f in Extra.files: Press {
+                height: 32px;
+                ring: -3px;
+                label: f.name;
+                accessible-role: checkbox;
+                accessible-checkable: true;
+                accessible-checked: f.state == 1;
+                enabled: Extra.format != 4;
+                opacity: Extra.format == 4 ? 0.4 : 1;
+                border-radius: Look.r(7px);
+                background: self.hover ? Look.fill : #ffffff00;
+                clicked => { Extra.tick(f.path); }
+                HorizontalLayout {
+                    padding-left: 6px + f.depth * 22px;
+                    padding-right: 10px;
+                    spacing: 9px;
+                    VerticalLayout {
+                        alignment: center;
+                        width: 18px;
+                        if f.folder: IconButton {
+                            size: 22px;
+                            quiet: true;
+                            icon: Icons.right;
+                            label: f.open ? "Close " + f.name : "Open " + f.name;
+                            turn: f.open ? 90deg : 0deg;
+                            clicked => { Extra.unfold(f.path); }
+                        }
+                    }
+                    VerticalLayout { alignment: center; Tick { state: f.state; } }
+                    Text { text: f.name; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; font-weight: f.folder ? 600 : 400; accessible-role: none; }
+                    Text { text: f.size; color: Look.dim; font-size: 12.5px; vertical-alignment: center; accessible-role: none; }
+                }
+            }
+        }
+    }
+}

@@ -10,9 +10,10 @@ use std::{
 
 pub type Res<T> = Result<T, String>;
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Loader {
+    #[default]
     Vanilla,
     Fabric,
     NeoForge,
@@ -73,7 +74,7 @@ impl Loader {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Instance {
     pub name: String,
     pub version: String,
@@ -94,6 +95,29 @@ pub struct Instance {
     pub memory_mb: Option<u32>,
     #[serde(default)]
     pub created: u64,
+    /// `scene:3` for one of Strata's scenes, `own` for the picture in the instance's folder, empty for the usual one.
+    #[serde(default)]
+    pub art: String,
+    /// When it was last started, and how much it has been played.
+    #[serde(default)]
+    pub played: u64,
+    #[serde(default)]
+    pub stats: crate::stats::Tally,
+    /// What the player filled in when exporting, or what an imported pack said about itself.
+    #[serde(default)]
+    pub pack: Pack,
+    /// Settings Strata has already prepared for a preset, so the player's changes are never overwritten.
+    #[serde(default)]
+    pub prepared: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Pack {
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub summary: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -105,19 +129,53 @@ pub struct Tracked {
     pub url: String,
     #[serde(default)]
     pub sha1: String,
+    /// Empty for mods, otherwise `resourcepacks` or `shaderpacks`.
+    #[serde(default)]
+    pub folder: String,
 }
 
 /// Every mod Strata may add by itself: its Modrinth name, its own name and what it does.
-pub const STARTERS: [(&str, &str, &str); 9] = [
+pub const STARTERS: [(&str, &str, &str); 40] = [
     ("fabric-api", "Fabric API", "Many Fabric mods need it"),
     ("sodium", "Sodium", "Much faster world rendering"),
     ("lithium", "Lithium", "Faster game logic and mobs"),
     ("ferrite-core", "FerriteCore", "Uses less memory"),
     ("immediatelyfast", "ImmediatelyFast", "Faster menus, text and items"),
     ("entityculling", "Entity Culling", "Skips mobs and chests you can't see"),
+    ("dynamic-fps", "Dynamic FPS", "Saves power while the game is in the background"),
     ("modmenu", "Mod Menu", "A list of your mods inside the game"),
     ("iris", "Iris", "Shader packs"),
-    ("skyblocker-liap", "Skyblocker", "Tools for Hypixel SkyBlock"),
+    ("zoomify", "Zoomify", "Zoom in with a key"),
+    ("skyblocker-liap", "Skyblocker", "Dungeon, mining and slayer tools for Hypixel SkyBlock"),
+    ("skyhanni", "SkyHanni", "Hundreds of SkyBlock helpers, set with /sh"),
+    ("skyocean", "SkyOcean", "More SkyBlock comfort, like item search and garden help"),
+    ("skyblock-profile-viewer", "Profile Viewer", "See anyone's SkyBlock profile with /pv"),
+    ("modern-warp-menu", "Modern Warp Menu", "A map to click for fast travel"),
+    ("skyblock-custom-scoreboard", "Custom Scoreboard", "A cleaner SkyBlock sidebar"),
+    ("better-hypixel-chat", "Better Hypixel Chat", "Fixes chat lines that break in odd places"),
+    ("rei", "Roughly Enough Items", "Every item and recipe beside your inventory"),
+    ("hypixel-mod-api", "Hypixel Mod API", "Tells mods which game you are in"),
+    ("patcher", "PolyPatcher", "Fixes old bugs and makes 1.8.9 faster"),
+    ("phosphorlegacyforge", "Phosphor", "Faster light updates"),
+    ("foamfix", "FoamFix", "Uses less memory"),
+    ("hybedwars", "HyBedWars", "Resources, upgrades and timers for Bed Wars"),
+    ("hyinfo", "HyInfo", "Shows Bed Wars stars above players"),
+    ("tntcountdown", "TNT Countdown", "Shows when TNT explodes"),
+    ("vanillahud", "VanillaHUD", "Move and restyle the scoreboard, hotbar and more"),
+    ("evergreenhud", "EvergreenHUD", "Your own overlays, like FPS, ping, armor and blocks"),
+    ("keystrokes", "Keystrokes", "Shows your keys and clicks"),
+    ("chatting", "Chatting", "Chat tabs, search and smoother chat"),
+    ("polysprint", "PolySprint", "Toggle sprint and sneak"),
+    ("polynametag", "PolyNametag", "Cleaner name tags"),
+    ("animations", "OverflowAnimations", "The 1.7 animations"),
+    ("overflowparticles", "OverflowParticles", "Change or hide particles"),
+    ("hitbox", "PolyHitbox", "Hitboxes in your own colors"),
+    ("damagetint", "DamageTint", "Pick the color of a hit"),
+    ("crosshair", "PolyCrosshair", "Draw your own crosshair"),
+    ("appleskin", "AppleSkin", "Shows what food restores"),
+    ("jade", "Jade", "Names the block or mob you look at"),
+    ("mouse-tweaks", "Mouse Tweaks", "Move items faster by dragging"),
+    ("shulkerboxtooltip", "Shulker Box Tooltip", "Look inside shulker boxes from your inventory"),
 ];
 /// The ones offered for a new instance, where a version of them fits.
 pub const SPEED: [&str; 6] = ["fabric-api", "sodium", "lithium", "ferrite-core", "immediatelyfast", "entityculling"];
@@ -149,24 +207,79 @@ pub const PRESETS: [Preset; 4] = [
         name: "SkyBlock",
         version: "26.3",
         loader: Loader::Fabric,
-        text: "Skyblocker and a performance pack, set up for you.",
-        mods: &["fabric-api", "sodium", "lithium", "ferrite-core", "immediatelyfast", "modmenu", "skyblocker-liap"],
+        text: "Everything SkyBlock players use, with overlays already in place.",
+        mods: &[
+            "fabric-api",
+            "sodium",
+            "lithium",
+            "ferrite-core",
+            "immediatelyfast",
+            "entityculling",
+            "dynamic-fps",
+            "modmenu",
+            "iris",
+            "zoomify",
+            "hypixel-mod-api",
+            "skyblocker-liap",
+            "skyhanni",
+            "skyocean",
+            "skyblock-custom-scoreboard",
+            "skyblock-profile-viewer",
+            "modern-warp-menu",
+            "better-hypixel-chat",
+            "rei",
+        ],
     },
     Preset {
         id: "preset-bedwars",
         name: "Bed Wars",
         version: "1.8.9",
         loader: Loader::Forge,
-        text: "Classic 1.8.9 combat with Forge ready for your mods.",
-        mods: &[],
+        text: "1.8.9 with overlays, timers and faster rendering, all adjustable.",
+        mods: &[
+            "patcher",
+            "phosphorlegacyforge",
+            "foamfix",
+            "entityculling",
+            "hypixel-mod-api",
+            "hybedwars",
+            "hyinfo",
+            "tntcountdown",
+            "vanillahud",
+            "evergreenhud",
+            "keystrokes",
+            "chatting",
+            "polysprint",
+            "polynametag",
+            "animations",
+            "overflowparticles",
+            "hitbox",
+            "damagetint",
+            "crosshair",
+        ],
     },
     Preset {
         id: "preset-survival",
         name: "Survival",
         version: "26.4.1",
         loader: Loader::Fabric,
-        text: "Shader support and smoother worlds.",
-        mods: &["fabric-api", "sodium", "lithium", "ferrite-core", "immediatelyfast", "iris", "modmenu"],
+        text: "The basics: smoother worlds, shaders, zoom and a few small helpers.",
+        mods: &[
+            "fabric-api",
+            "sodium",
+            "lithium",
+            "ferrite-core",
+            "immediatelyfast",
+            "entityculling",
+            "dynamic-fps",
+            "modmenu",
+            "iris",
+            "zoomify",
+            "appleskin",
+            "jade",
+            "mouse-tweaks",
+            "shulkerboxtooltip",
+        ],
     },
 ];
 
@@ -193,6 +306,10 @@ pub struct Settings {
     pub dim: u8,
     pub square: bool,
     pub scale: u8,
+    /// 0 the home screen, 1 the presets
+    pub start_page: u8,
+    /// Where mods are looked up first: 0 Modrinth, 1 CurseForge
+    pub platform: u8,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -207,6 +324,8 @@ impl Default for Settings {
             dim: 92,
             square: false,
             scale: 100,
+            start_page: 0,
+            platform: 0,
         }
     }
 }
@@ -311,12 +430,8 @@ impl Store {
                 name: p.name.into(),
                 version: p.version.into(),
                 loader: p.loader,
-                loader_version: String::new(),
-                wanted: vec![],
-                starter: vec![],
-                mods: BTreeMap::new(),
-                memory_mb: None,
                 created: now(),
+                ..Default::default()
             });
         }
         read_json(&self.file(id))
@@ -381,12 +496,9 @@ impl Store {
                 name,
                 version: version.into(),
                 loader,
-                loader_version: String::new(),
                 wanted: mods.iter().map(|m| m.to_string()).collect(),
-                starter: vec![],
-                mods: BTreeMap::new(),
-                memory_mb: None,
                 created: now(),
+                ..Default::default()
             },
         )?;
         Ok(id)
@@ -402,9 +514,17 @@ impl Store {
             .unwrap();
         let new = self.create(&name, &from.version, from.loader, &[])?;
         let wanted = self.pending(id, &from).into_iter().chain(from.starter.iter().cloned()).collect();
+        for art in ["art.jpg", "art-small.jpg"] {
+            let _ = fs::copy(self.dir(id).join(art), self.dir(&new).join(art));
+        }
         let result = copy_tree(&self.game_dir(id), &self.game_dir(&new))
             .map_err(|e| format!("Couldn't copy it: {e}"))
-            .and_then(|_| self.save(&new, &Instance { name, wanted, created: now(), ..from }));
+            .and_then(|_| {
+                self.save(
+                    &new,
+                    &Instance { name, wanted, created: now(), played: 0, stats: Default::default(), ..from },
+                )
+            });
         // The half-made folder is ours and only seconds old.
         if result.is_err() {
             let _ = fs::remove_dir_all(self.dir(&new));
@@ -423,6 +543,9 @@ impl Store {
         read_or_default(&self.home.join("recents.json"))
     }
     pub fn played(&self, id: &str, name: &str) -> Res<()> {
+        if self.exists(id) {
+            self.update(id, |i| i.played = now())?;
+        }
         let mut all = self.recents();
         all.retain(|r| r.id != id);
         all.insert(0, Recent { id: id.into(), name: name.into() });
@@ -487,7 +610,7 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 

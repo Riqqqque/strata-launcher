@@ -1,0 +1,27 @@
+{
+  "bedwarsResourceDisplay": {
+    "enabled": true,
+    "position": {
+      "anchor": "2",
+      "x": -4.0,
+      "y": 4.0
+    }
+  },
+  "upgradesHUD": {
+    "enabled": true,
+    "position": {
+      "anchor": "3",
+      "x": 4.0,
+      "y": 0.0
+    }
+  },
+  "teammateHud": {
+    "enabled": true,
+    "position": {
+      "anchor": "0",
+      "x": 4.0,
+      "y": 112.0
+    }
+  },
+  "blockNotify": true
+}

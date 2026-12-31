@@ -1,12 +1,13 @@
 //! Connects the window to instances, downloads and running games.
 use crate::{
-    Amount, App, Card, FoundRow, LogLine, Look, ModRow, StarterRow, World, amount, auth,
+    Amount, App, FoundRow, LogLine, Look, ModRow, StarterRow, World, amount, art, auth,
     crash::{self, Ended, Finding, Fix},
-    frame, game,
+    curse, frame, game,
     icons::{self, Pixels},
     log,
-    mods::{self, Jar},
-    net::{CANCELLED, Task},
+    mods::{self, Jar, Kind},
+    net::{CANCELLED, Report, Task},
+    stats,
     store::{self, Loader, Next, PRESETS, Recent, Res, SPEED, Settings, Store, next_to_play},
     win,
 };
@@ -14,6 +15,7 @@ use slint::{
     ComponentHandle, Model, ModelRc, SharedString, ToSharedString, VecModel, Weak, winit_030::WinitWindowAccessor,
 };
 use std::{
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
@@ -22,12 +24,18 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod shelf;
+
 /// What the button in the message at the bottom does.
 #[derive(Clone)]
 enum Action {
     None,
     Play(String),
     LauncherLog,
+    Undo,
+    ShowFile(PathBuf),
+    /// CurseForge projects to open in the browser.
+    Pages(Vec<u64>),
 }
 
 pub struct Launcher {
@@ -55,6 +63,8 @@ pub struct Launcher {
     signing: Mutex<Option<Arc<AtomicBool>>>,
     /// Which log is shown and how long it was, to skip reading it again.
     shown: Mutex<(String, u64, bool)>,
+    shelf: Mutex<shelf::Shown>,
+    packing: Mutex<shelf::Packing>,
 }
 
 type Shared = Arc<Launcher>;
@@ -67,10 +77,6 @@ fn tag(version: &str, loader: Loader) -> String {
         Loader::Vanilla => version.into(),
         l => format!("{version} {}", l.label()),
     }
-}
-/// Each own instance keeps one scene.
-fn art(id: &str) -> i32 {
-    4 + (id.bytes().map(u32::from).sum::<u32>() % 6) as i32
 }
 fn names(all: &[Recent]) -> String {
     let quoted: Vec<_> = all.iter().map(|r| r.name.as_str()).collect();
@@ -85,6 +91,8 @@ impl Launcher {
         let _ = std::fs::remove_dir_all(store.tmp()); // Only half-finished downloads live there.
         let _ = std::fs::create_dir_all(store.tmp());
         Arc::new(Self {
+            shelf: Mutex::new(shelf::Shown::new(&store)),
+            packing: Mutex::default(),
             store,
             ui: ui.as_weak(),
             work: Mutex::default(),
@@ -119,6 +127,10 @@ impl Launcher {
             Action::Play(_) if bad => "Try again",
             Action::Play(_) => "Play",
             Action::LauncherLog => "Open log",
+            Action::Undo => "Undo",
+            Action::ShowFile(_) => "Show",
+            Action::Pages(p) if p.len() == 1 => "Open page",
+            Action::Pages(_) => "Open pages",
         };
         *self.action.lock().unwrap() = action;
         self.on_ui(move |ui| {
@@ -134,110 +146,55 @@ impl Launcher {
 
     // Lists
 
-    /// Reads instances and history again. `reopen` also moves Play to whatever was played last.
+    /// Reads instances and history again. `reopen` also moves to whatever was played last.
     pub fn refresh(&self, reopen: bool) {
-        let s = &self.store;
-        let running = |id: &str| game::is_running(s, id);
-        let mut worlds: Vec<World> = PRESETS
-            .iter()
-            .enumerate()
-            .map(|(i, p)| World {
-                id: p.id.into(),
-                name: p.name.into(),
-                text: p.text.into(),
-                tag: tag(p.version, p.loader).into(),
-                art: i as i32,
-                play: "Play".into(),
-                other: "Customize".into(),
-                gone: false,
-                running: running(p.id),
-            })
-            .collect();
-        let mut open = 0;
-        match next_to_play(&s.recents(), |id| s.exists(id)) {
-            Next::NothingPlayed => {}
-            Next::Launch(r) => match worlds.iter().position(|w| w.id == r.id) {
-                Some(i) => open = i,
-                None => {
-                    if let Ok(i) = s.get(&r.id) {
-                        let world = World {
-                            name: i.name.into(),
-                            text: "The last one you played.".into(),
-                            tag: tag(&i.version, i.loader).into(),
-                            art: art(&r.id),
-                            play: "Play".into(),
-                            other: "Edit".into(),
-                            gone: false,
-                            running: running(&r.id),
-                            id: r.id.into(),
-                        };
-                        worlds.insert(0, world);
-                    }
-                }
-            },
-            Next::Missing { gone, next } => {
-                let are = if gone.len() == 1 { "is" } else { "are" };
-                let (text, play) = match &next {
-                    Some(r) => (
-                        format!("You played {} before that. Want that one instead?", r.name),
-                        format!("Play {}", r.name),
-                    ),
-                    None => {
-                        ("Nothing else in your history is left. Pick one of the presets.".into(), "Show presets".into())
-                    }
-                };
-                let world = World {
-                    id: next.map(|r| r.id).unwrap_or_default().into(),
-                    name: format!("{} {are} gone", names(&gone)).into(),
-                    text: text.into(),
-                    tag: "".into(),
-                    art: 4,
-                    play: play.into(),
-                    other: "Not now".into(),
-                    gone: true,
-                    running: false,
-                };
-                worlds.insert(0, world);
-            }
+        struct Panel {
+            id: &'static str,
+            tag: String,
+            art: art::Shown,
+            running: bool,
         }
-        let cards: Vec<Card> = s
-            .instances()
-            .into_iter()
-            .map(|(id, i)| Card {
-                name: i.name.into(),
-                tag: tag(&i.version, i.loader).into(),
-                art: art(&id),
-                running: running(&id),
-                moddable: i.loader.moddable(),
-                id: id.into(),
+        let s = &self.store;
+        let panels: Vec<Panel> = PRESETS
+            .iter()
+            .map(|p| {
+                let inst = s.get(p.id).unwrap_or_default();
+                let tag = tag(p.version, p.loader);
+                Panel { id: p.id, tag, art: art::shown(s, p.id, &inst, true), running: game::is_running(s, p.id) }
             })
             .collect();
-        let note = match s.damaged().as_slice() {
-            [] => String::new(),
-            bad => format!("Couldn't read the instance file in {}. Its worlds and mods are untouched.", bad.join(", ")),
-        };
+        let last = s.recents().first().and_then(|r| PRESETS.iter().position(|p| p.id == r.id));
         let editing = self.editing.lock().unwrap().clone();
-        let edit_running = !editing.is_empty() && running(&editing);
+        let edit_running = !editing.is_empty() && game::is_running(s, &editing);
         self.on_ui(move |ui| {
-            let was = ui.get_worlds().row_data(ui.get_open_world() as usize).map(|w| (w.id, w.gone));
-            let now = worlds.iter().position(|w| was.as_ref() == Some(&(w.id.clone(), w.gone)));
-            ui.set_open_world(now.filter(|_| !reopen).unwrap_or(open) as i32);
-            // Keep the same rows when nothing was added, so panels can glide instead of being rebuilt.
+            if let Some(i) = last.filter(|_| reopen) {
+                ui.set_open_world(i as i32);
+            }
+            let worlds = panels.into_iter().zip(PRESETS).map(|(p, preset)| World {
+                id: p.id.into(),
+                name: preset.name.into(),
+                text: preset.text.into(),
+                tag: p.tag.into(),
+                art: p.art.scene,
+                has_own: p.art.own.is_some(),
+                own: shelf::image(p.art.own),
+                running: p.running,
+            });
+            // Keep the same rows, so panels can glide instead of being rebuilt.
             let old = ui.get_worlds();
-            if old.row_count() == worlds.len() {
-                for (i, w) in worlds.into_iter().enumerate() {
+            if old.row_count() == PRESETS.len() {
+                for (i, w) in worlds.enumerate() {
                     old.set_row_data(i, w);
                 }
             } else {
-                ui.set_worlds(model(worlds));
+                ui.set_worlds(model(worlds.collect()));
             }
-            ui.set_cards(model(cards));
-            ui.set_cards_note(note.into());
             ui.set_edit_running(edit_running);
         });
+        self.refresh_shelf(reopen);
     }
 
-    /// Loads an instance into its page. `show` also opens the page: 0 Mods, 1 Options, 2 Logs.
+    /// Loads an instance into its page. `show` also opens the page: 0 Mods, 1 Packs, 2 Options, 3 Stats, 4 Logs.
     fn edit(self: &Shared, id: &str, show: Option<i32>) {
         *self.editing.lock().unwrap() = id.into();
         let Some(inst) = self.check(self.store.get(id)) else { return };
@@ -270,6 +227,8 @@ impl Launcher {
             }
         });
         self.list_mods();
+        self.list_packs();
+        self.draw_stats(true);
     }
 
     /// Reads the mods of the instance being edited, away from the window because it opens every file.
@@ -396,27 +355,14 @@ impl Launcher {
             }
             return;
         }
-        if let Some((other, _)) = &*self.busy.lock().unwrap() {
-            let name = self.store.get(other).map(|i| i.name).unwrap_or_default();
-            return self.tell(
-                format!("{name} is still being set up. Wait for it or cancel it first."),
-                false,
-                Action::None,
-            );
+        if self.is_busy() {
+            return;
         }
         if game::is_running(&self.store, id) {
             return self.refresh(false);
         }
-        let stop = Arc::new(AtomicBool::new(false));
-        *self.busy.lock().unwrap() = Some((id.into(), stop.clone()));
+        let stop = self.claim(id, "Checking files");
         let (me, id) = (self.clone(), id.to_string());
-        let shown: SharedString = id.as_str().into();
-        self.on_ui(move |ui| {
-            ui.set_notice("".into());
-            ui.set_busy_part(0.0);
-            ui.set_busy_text("Checking files".into());
-            ui.set_busy_id(shown);
-        });
         thread::spawn(move || {
             let result = me.run(&id, stop, deep);
             me.idle();
@@ -431,12 +377,46 @@ impl Launcher {
         });
     }
 
+    /// Only one thing is set up at a time. Says so when something already is.
+    fn is_busy(&self) -> bool {
+        let busy = self.busy.lock().unwrap().as_ref().map(|b| b.0.clone());
+        if let Some(id) = &busy {
+            let name = self.store.get(id).map(|i| i.name).unwrap_or_default();
+            self.tell(format!("{name} is still being set up. Wait for it or cancel it first."), false, Action::None);
+        }
+        busy.is_some()
+    }
+    /// Shows that something is being set up. The flag it returns cancels it.
+    fn claim(&self, id: &str, text: &'static str) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
+        *self.busy.lock().unwrap() = Some((id.into(), stop.clone()));
+        let shown: SharedString = id.into();
+        self.on_ui(move |ui| {
+            ui.set_notice("".into());
+            ui.set_busy_part(0.0);
+            ui.set_busy_text(text.into());
+            ui.set_busy_id(shown);
+        });
+        stop
+    }
+    fn cancel(&self) {
+        if let Some((_, stop)) = &*self.busy.lock().unwrap() {
+            stop.store(true, Relaxed)
+        }
+    }
+
     fn idle(&self) {
         *self.busy.lock().unwrap() = None;
         self.on_ui(|ui| ui.set_busy_id("".into()));
     }
 
-    fn progress(&self) -> Box<dyn Fn(&str, f32) + Send> {
+    fn progress(&self) -> Report {
+        self.report_to(|ui, text, part| {
+            ui.set_busy_text(text);
+            ui.set_busy_part(part);
+        })
+    }
+    fn report_to(&self, show: fn(&App, SharedString, f32)) -> Report {
         let (ui, last) = (self.ui.clone(), Mutex::new((String::new(), -1.0f32)));
         Box::new(move |text, part| {
             let mut last = last.lock().unwrap();
@@ -446,10 +426,7 @@ impl Launcher {
             }
             *last = (text.into(), part);
             let text: SharedString = text.into();
-            let _ = ui.upgrade_in_event_loop(move |ui| {
-                ui.set_busy_text(text);
-                ui.set_busy_part(part);
-            });
+            let _ = ui.upgrade_in_event_loop(move |ui| show(&ui, text, part));
         })
     }
 
@@ -475,6 +452,7 @@ impl Launcher {
         };
         let name = self.store.get(id)?.name;
         self.store.played(id, &name)?;
+        self.check(stats::begin(&self.store, id));
         self.refresh(true);
         self.games.fetch_add(1, Relaxed);
         let began = Instant::now();
@@ -499,10 +477,12 @@ impl Launcher {
         let left = self.games.fetch_sub(1, Relaxed) - 1;
         log::write(&format!("{id} ended with {status} after {} s", began.elapsed().as_secs()));
         if stopped {
+            self.check(stats::forget(&self.store, id));
             return Err(CANCELLED.into());
         }
         let end = Ended { code: status.code().unwrap_or(-1), pid: child.id(), since, opened: seen };
         let finding = crash::examine(&self.store, id, &end);
+        self.check(stats::end(&self.store, id, store::now(), finding.is_some()));
         if left == 0 && self.store.settings().show_after || finding.is_some() {
             self.on_ui(|ui| reveal(&ui));
         }
@@ -632,11 +612,6 @@ impl Launcher {
         }
     }
 
-    fn other(self: &Shared, id: &str) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        let gone = ui.get_worlds().row_data(ui.get_open_world() as usize).is_some_and(|w| w.gone);
-        if gone { self.forget_gone() } else { self.edit(id, Some(0)) }
-    }
     /// The player has been told about these, so they leave the history.
     fn forget_gone(&self) {
         if let Next::Missing { gone, .. } = next_to_play(&self.store.recents(), |id| self.store.exists(id)) {
@@ -647,6 +622,22 @@ impl Launcher {
     }
 
     // Finding mods
+
+    /// Opens the page for finding something: 0 mods, 1 resource packs, 2 shaders, 3 modpacks.
+    fn start_find(self: &Shared, kind: i32) {
+        self.query.lock().unwrap().clear();
+        let Some(ui) = self.ui.upgrade() else { return };
+        ui.set_find_kind(kind);
+        ui.set_platform(self.store.settings().platform.min(1).into());
+        ui.set_find_text("".into());
+        self.clear_found(&ui);
+        ui.invoke_show(2)
+    }
+    fn clear_found(&self, ui: &App) {
+        ui.set_find_note("".into());
+        ui.set_find_more(false);
+        ui.set_found(model(vec![]));
+    }
 
     fn find(self: &Shared, query: Option<String>, more: bool) {
         let turn = self.search.fetch_add(1, Relaxed) + 1;
@@ -662,10 +653,19 @@ impl Launcher {
             (true, Some(ui)) => ui.get_found().row_count(),
             _ => 0,
         };
+        let (kind, theirs) = match self.ui.upgrade() {
+            Some(ui) => (Kind::ALL[ui.get_find_kind().clamp(0, 3) as usize], ui.get_platform() == 1),
+            None => return,
+        };
         self.on_ui(|ui| ui.set_finding(true));
         thread::spawn(move || {
-            let result = me.store.get(&id).and_then(|i| mods::search(&i, &query, offset));
-            let have = mods::identify(&me.store, &id).map(|i| i.mods).unwrap_or_default();
+            let pack = kind == Kind::Modpack;
+            let inst = if pack { Ok(None) } else { me.store.get(&id).map(Some) };
+            let result = inst.and_then(|i| mods::search(&me.store, i.as_ref(), kind, theirs, &query, offset));
+            let have = match pack {
+                true => Default::default(),
+                false => mods::identify(&me.store, &id).map(|i| i.mods).unwrap_or_default(),
+            };
             let busy = me.installing.lock().unwrap().clone();
             let icons: Vec<_> = result.iter().flat_map(|(f, _)| f).map(|f| f.icon.clone()).collect();
             let me2 = me.clone();
@@ -732,6 +732,11 @@ impl Launcher {
     }
 
     fn install(self: &Shared, project: &str) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let kind = Kind::ALL[ui.get_find_kind().clamp(0, 3) as usize];
+        if kind == Kind::Modpack {
+            return self.fetch_pack(project);
+        }
         let (me, id, project) = (self.clone(), self.editing.lock().unwrap().clone(), project.to_string());
         self.installing.lock().unwrap().push((id.clone(), project.clone()));
         self.mark(&project, 1);
@@ -739,7 +744,7 @@ impl Launcher {
             let result = {
                 let _turn = me.work.lock().unwrap();
                 let task = Task { stop: Arc::default(), deep: false, report: Box::new(|_, _| {}) };
-                mods::install(&me.store, &task, &id, &project, false)
+                mods::add(&me.store, &task, &id, &project, kind, false)
             };
             me.installing.lock().unwrap().retain(|(i, p)| (i, p) != (&id, &project));
             let done = matches!(result, Ok(true));
@@ -747,11 +752,16 @@ impl Launcher {
             if *me.editing.lock().unwrap() == id {
                 me.mark(&project, if done { 2 } else { 0 });
                 me.list_mods();
+                me.list_packs();
             }
             match result {
                 Ok(true) => {}
-                Ok(false) => me.tell("That mod has no version for this instance.", true, Action::None),
-                Err(e) => me.tell(e, true, Action::None),
+                Ok(false) => me.tell("That one has no version for this instance.", true, Action::None),
+                Err(e) => {
+                    let number = project.strip_prefix(curse::MARK).and_then(|p| p.parse().ok());
+                    let page = number.filter(|_| e.ends_with(curse::ONLY_THERE)).map(|n| Action::Pages(vec![n]));
+                    me.tell(e, true, page.unwrap_or(Action::None))
+                }
             }
         });
     }
@@ -867,6 +877,7 @@ impl Launcher {
         match self.store.create(name, &version, loader, &mods) {
             Ok(id) => {
                 ui.set_creating(false);
+                self.settle(&ui, &id);
                 self.refresh(false);
                 self.edit(&id, Some(0));
             }
@@ -940,6 +951,8 @@ impl Launcher {
         ui.set_window_mode(s.window.min(2).into());
         ui.set_own_memory(s.memory_mb != 0);
         ui.set_memory(if s.memory_mb == 0 { 4.0f32.min(most) } else { s.memory_mb as f32 / 1024.0 });
+        ui.set_start_page(s.start_page.min(1).into());
+        ui.set_first_platform(s.platform.min(1).into());
         ui.set_collector(s.collector.min(2).into());
         ui.set_high_priority(s.high_priority);
         ui.global::<Look>().set_motion(s.animations);
@@ -960,7 +973,42 @@ impl Launcher {
             dim: ui.get_dim() as u8,
             square: look.get_square(),
             scale: ui.get_scale() as u8,
+            start_page: ui.get_start_page() as u8,
+            platform: ui.get_first_platform() as u8,
         }));
+    }
+
+    fn show_folder(&self, id: &str, inside: &str) {
+        let dir = self.store.game_dir(id).join(inside);
+        let made = std::fs::create_dir_all(&dir).map_err(|e| e.to_string());
+        self.check(made.and_then(|_| win::open(&dir)));
+    }
+    fn copy(self: &Shared, id: &str) {
+        let (me, id) = (self.clone(), id.to_string());
+        self.tell("Copying.", false, Action::None);
+        thread::spawn(move || {
+            if let Some(new) = me.check(me.store.copy(&id)) {
+                let name = me.store.get(&new).map(|i| i.name).unwrap_or_default();
+                me.settle_beside(&new, &id);
+                me.tell(format!("Made {name}."), false, Action::None);
+                me.refresh(false);
+            }
+        });
+    }
+    fn ask_delete(&self, id: &str) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let name = self.store.get(id).map(|i| i.name).unwrap_or_default();
+        let (title, yes) = match PRESETS.iter().any(|p| p.id == id) {
+            true => (format!("Start {name} over?"), "Start over"),
+            false => (format!("Delete {name}?"), "Delete"),
+        };
+        *self.doomed.lock().unwrap() = Some(id.into());
+        ui.set_ask_title(title.into());
+        ui.set_ask_text(
+            "Its worlds, mods and settings move to the Recycle Bin. You can put them back from there.".into(),
+        );
+        ui.set_ask_yes(yes.into());
+        ui.set_asking(true)
     }
 
     fn edited<R>(&self, f: impl FnOnce(&str) -> Res<R>) -> Option<R> {
@@ -1004,42 +1052,34 @@ pub fn connect(ui: &App, me: &Shared) {
         _ => format!("{}%", value.round()).into(),
     });
     me.load_settings(ui);
+    if me.store.settings().start_page == 1 {
+        ui.set_page(0);
+        ui.set_base(0);
+    }
+    shelf::connect(ui, me);
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     ui.set_data_folder(me.store.home.to_string_lossy().replace('/', "\\").into());
 
-    on!(on_play, |me, id| {
-        let ui = me.ui.unwrap();
-        let gone = ui.get_page() == 0 && ui.get_worlds().row_data(ui.get_open_world() as usize).is_some_and(|w| w.gone);
-        if gone {
-            me.forget_gone();
-        }
-        if !id.is_empty() {
-            me.play(&id, false);
-        }
-    });
-    on!(on_cancel, |me| if let Some((_, stop)) = &*me.busy.lock().unwrap() {
-        stop.store(true, Relaxed)
-    });
-    on!(on_other, |me, id| me.other(&id));
+    on!(on_play, |me, id| me.play(&id, false));
+    on!(on_cancel, |me| me.cancel());
+    on!(on_other, |me, id| me.edit(&id, Some(0)));
     on!(on_edit, |me, id, tab| me.edit(&id, Some(tab)));
     on!(on_page_shown, |me, page| match page {
-        0 | 1 => me.refresh(false),
-        2 => {
-            me.find(None, false);
+        0 | 1 | 5 => me.refresh(false),
+        2 => me.find(None, false),
+        3 => {
+            me.show_curse();
+            me.draw_stats(false);
         }
-        4 => me.list_mods(),
+        4 => {
+            me.list_mods();
+            me.list_packs();
+            me.draw_stats(true);
+        }
         _ => {}
     });
-    on!(on_open_folder, |me, id| {
-        let dir = me.store.game_dir(&id);
-        let made = std::fs::create_dir_all(&dir).map_err(|e| e.to_string());
-        me.check(made.and_then(|_| win::open(&dir)))
-    });
-    on!(on_open_mods_folder, |me, id| {
-        let dir = me.store.game_dir(&id).join("mods");
-        let made = std::fs::create_dir_all(&dir).map_err(|e| e.to_string());
-        me.check(made.and_then(|_| win::open(&dir)))
-    });
+    on!(on_open_folder, |me, id| me.show_folder(&id, ""));
+    on!(on_open_mods_folder, |me, id| me.show_folder(&id, "mods"));
     on!(on_open_data, |me| me.check(win::open(&me.store.home)));
     on!(on_open_link, |me, url| me.check(win::browse(&url)));
 
@@ -1068,14 +1108,34 @@ pub fn connect(ui: &App, me: &Shared) {
         me.edited(|id| me.store.update(id, |i| i.starter.push(slug.to_string())));
         me.list_mods()
     });
-    on!(on_add_mods, |me| {
-        me.query.lock().unwrap().clear();
+    on!(on_add_mods, |me| me.start_find(0));
+    on!(on_add_kind, |me, kind| me.start_find(kind));
+    on!(on_kind_picked, |me, kind| {
         let ui = me.ui.unwrap();
-        ui.set_find_text("".into());
-        ui.set_find_note("".into());
-        ui.set_find_more(false);
-        ui.set_found(model(vec![]));
-        me.ui.unwrap().invoke_show(2)
+        ui.set_find_kind(kind);
+        me.clear_found(&ui);
+        me.find(None, false)
+    });
+    on!(on_platform_picked, |me, n| {
+        let ui = me.ui.unwrap();
+        ui.set_platform(n);
+        me.clear_found(&ui);
+        me.find(None, false)
+    });
+    on!(on_remove_pack, |me, kind, file| {
+        me.edited(|id| mods::remove_pack(&me.store, id, Kind::ALL[kind.clamp(1, 2) as usize], &file));
+        me.list_packs()
+    });
+    on!(on_get_curse_key, |me| me.check(win::browse(curse::APPLY)));
+    on!(on_set_curse_key, |me, key| {
+        let me = me.clone();
+        thread::spawn(move || {
+            if me.check(curse::set_key(&me.store, &key)).is_some() {
+                let text = if key.trim().is_empty() { "The CurseForge key is gone." } else { "CurseForge is ready." };
+                me.tell(text, false, Action::None);
+            }
+            me.show_curse();
+        })
     });
     on!(on_newest_loader, |me| {
         me.edited(|id| me.store.update(id, |i| i.loader_version.clear()));
@@ -1088,17 +1148,8 @@ pub fn connect(ui: &App, me: &Shared) {
         me.play(&id, true)
     });
     on!(on_copy, |me| {
-        let me = me.clone();
         let id = me.editing.lock().unwrap().clone();
-        me.tell("Copying.", false, Action::None);
-        thread::spawn(move || {
-            if let Some(new) = me.check(me.store.copy(&id)) {
-                let name = me.store.get(&new).map(|i| i.name).unwrap_or_default();
-                me.tell(format!("Made {name}."), false, Action::None);
-                me.refresh(false);
-                me.edit(&new, Some(0));
-            }
-        })
+        me.copy(&id)
     });
     on!(on_restore_mods, |me| {
         me.edited(|id| me.store.update(id, |i| i.starter.clear()));
@@ -1106,19 +1157,8 @@ pub fn connect(ui: &App, me: &Shared) {
         me.list_mods()
     });
     on!(on_ask_delete, |me| {
-        let ui = me.ui.unwrap();
-        let (id, name) = (me.editing.lock().unwrap().clone(), ui.get_edit_name());
-        let (title, yes) = match ui.get_edit_preset() {
-            true => (format!("Start {name} over?"), "Start over"),
-            false => (format!("Delete {name}?"), "Delete"),
-        };
-        *me.doomed.lock().unwrap() = Some(id);
-        ui.set_ask_title(title.into());
-        ui.set_ask_text(
-            "Its worlds, mods and settings move to the Recycle Bin. You can put them back from there.".into(),
-        );
-        ui.set_ask_yes(yes.into());
-        ui.set_asking(true)
+        let id = me.editing.lock().unwrap().clone();
+        me.ask_delete(&id)
     });
     on!(on_answered, |me, yes| {
         let ui = me.ui.unwrap();
@@ -1128,12 +1168,11 @@ pub fn connect(ui: &App, me: &Shared) {
             if game::is_running(&me.store, &id) {
                 me.tell("Close the game first.", true, Action::None);
             } else if me.check(me.store.remove(&id)).is_some() {
-                let preset = ui.get_edit_preset();
                 me.refresh(false);
-                if preset {
+                if PRESETS.iter().any(|p| p.id == id) {
                     me.edit(&id, None);
-                } else {
-                    ui.invoke_show(1);
+                } else if ui.get_page() == 4 {
+                    ui.invoke_show(ui.get_base());
                 }
             }
         }
@@ -1156,6 +1195,18 @@ pub fn connect(ui: &App, me: &Shared) {
             Action::Play(id) => me.play(&id, false),
             Action::LauncherLog => {
                 me.check(win::open(&log::folder(&me.store)));
+            }
+            Action::Undo => me.undo(),
+            Action::ShowFile(file) => {
+                me.check(win::show_file(&file));
+            }
+            Action::Pages(projects) => {
+                let me = me.clone();
+                thread::spawn(move || {
+                    for p in projects.into_iter().take(12) {
+                        me.check(win::browse(&curse::page(&me.store, p)));
+                    }
+                });
             }
         }
     });
@@ -1212,6 +1263,18 @@ pub fn connect(ui: &App, me: &Shared) {
     });
 }
 
+/// Files dropped on the window.
+fn listen_for_files(ui: &App) {
+    use slint::winit_030::{EventResult, winit::event::WindowEvent};
+    let weak = ui.as_weak();
+    ui.window().on_winit_window_event(move |_, event| {
+        if let (WindowEvent::DroppedFile(path), Some(ui)) = (event, weak.upgrade()) {
+            ui.global::<crate::Extra>().invoke_dropped(path.to_string_lossy().as_ref().into());
+        }
+        EventResult::Propagate
+    });
+}
+
 /// Finishing touches that need the real window, which only exists a moment after it was asked for.
 pub fn dress(ui: &App) {
     use slint::winit_030::winit::platform::windows::{CornerPreference, WindowExtWindows};
@@ -1231,6 +1294,7 @@ pub fn dress(ui: &App) {
     if found.is_none() {
         return later(20, dress);
     }
+    listen_for_files(ui);
     apply_scale(ui);
     // The closed curtain has to be drawn once before it can open.
     later.clone()(90, |ui| ui.set_ready(true));

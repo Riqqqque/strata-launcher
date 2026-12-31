@@ -56,8 +56,15 @@ pub fn load(store: &Store, urls: &[String], arrived: impl Fn(&str, Pixels) + Syn
             s.spawn(|| {
                 while let Some(url) = missing.get(next.fetch_add(1, Relaxed)) {
                     let file = store.home.join("cache/icons").join(sha1_hex(url.as_bytes()));
+                    let ask = || get(url).ok().filter(|b| b.len() < 2 << 20);
+                    if crate::curse::is_icon(url) {
+                        if let Some(icon) = ask().and_then(|b| keep(url, &b)) {
+                            arrived(url, icon);
+                        }
+                        continue;
+                    }
                     let bytes = fs::read(&file).ok().or_else(|| {
-                        let new = get(url).ok().filter(|b| b.len() < 2 << 20)?;
+                        let new = ask()?;
                         let _ = write_atomic(&file, &new);
                         Some(new)
                     });
@@ -71,7 +78,7 @@ pub fn load(store: &Store, urls: &[String], arrived: impl Fn(&str, Pixels) + Syn
 }
 
 fn ours(url: &str) -> bool {
-    url.starts_with("https://cdn.modrinth.com/")
+    url.starts_with("https://cdn.modrinth.com/") || crate::curse::is_icon(url)
 }
 
 #[cfg(test)]

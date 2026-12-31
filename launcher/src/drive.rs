@@ -54,6 +54,25 @@ fn act(ui: &App, line: &str) -> Result<String, String> {
             send(WindowEvent::PointerPressed { position: at()?, button });
             send(WindowEvent::PointerReleased { position: at()?, button });
         }
+        "rclick" => {
+            let button = PointerEventButton::Right;
+            send(WindowEvent::PointerMoved { position: at()? });
+            send(WindowEvent::PointerPressed { position: at()?, button });
+            send(WindowEvent::PointerReleased { position: at()?, button });
+        }
+        // Ctrl with a letter
+        "ctrl" => {
+            send(WindowEvent::KeyPressed { text: Key::Control.into() });
+            send(WindowEvent::KeyPressed { text: rest.into() });
+            send(WindowEvent::KeyReleased { text: rest.into() });
+            send(WindowEvent::KeyReleased { text: Key::Control.into() });
+        }
+        "drop" => ui.global::<crate::Extra>().invoke_dropped(rest.into()),
+        "tiles" => {
+            let all = ui.global::<crate::Shelf>().get_tiles();
+            let one = |t: crate::Tile| format!("{}@{},{}", t.id, t.x + t.w / 2.0, t.y + t.h / 2.0);
+            return Ok(slint::Model::iter(&all).map(one).collect::<Vec<_>>().join(" "));
+        }
         "scroll" => send(WindowEvent::PointerScrolled {
             position: at()?,
             delta_x: 0.0,

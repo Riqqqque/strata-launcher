@@ -1,16 +1,22 @@
 #![cfg_attr(all(not(debug_assertions), not(feature = "drive")), windows_subsystem = "windows")]
 mod amount;
 mod app;
+mod art;
 mod auth;
 mod crash;
+mod curse;
+mod defaults;
 #[cfg(feature = "drive")]
 mod drive;
 mod frame;
 mod game;
 mod icons;
+mod library;
 mod log;
 mod mods;
 mod net;
+mod packs;
+mod stats;
 mod store;
 mod win;
 
@@ -33,6 +39,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let launcher = app::Launcher::new(store, &ui);
     app::connect(&ui, &launcher);
     launcher.refresh(true);
+    launcher.catch_up();
     if crashed {
         launcher.tell_crash();
     }

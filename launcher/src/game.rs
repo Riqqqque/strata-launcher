@@ -224,7 +224,7 @@ fn profile(loader: Loader, mc: &str, build: &str) -> Res<Vec<u8>> {
 }
 
 /// Picks a loader build once. The instance keeps it from then on.
-fn loader_version(mc: &str, loader: Loader) -> Res<String> {
+pub fn loader_version(mc: &str, loader: Loader) -> Res<String> {
     let found = match loader {
         Loader::Vanilla => Some(String::new()),
         Loader::NeoForge => newest(&get_json(NEOFORGE)?, &neoforge_prefix(mc)),
@@ -385,7 +385,7 @@ fn command(exe: &Path) -> Command {
     c
 }
 
-fn open_zip(path: &Path) -> Res<zip::ZipArchive<fs::File>> {
+pub fn open_zip(path: &Path) -> Res<zip::ZipArchive<fs::File>> {
     let bad = |e: &dyn Display| format!("Couldn't open {}: {e}", path.display());
     zip::ZipArchive::new(fs::File::open(path).map_err(|e| bad(&e))?).map_err(|e| bad(&e))
 }
@@ -543,6 +543,7 @@ pub fn prepare(store: &Store, task: &Task, id: &str) -> Res<Ready> {
         task.download(&tmp, "Getting mods", mods::known_files(store, id)?)?;
     }
     mods::add_starters(store, task, id)?;
+    crate::defaults::write(store, id, &store.get(id)?)?;
 
     let dir = store.game_dir(id);
     fs::create_dir_all(dir.join("logs")).map_err(|e| format!("Couldn't create the game folder: {e}"))?;

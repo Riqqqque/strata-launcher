@@ -247,7 +247,8 @@ pub fn examine(store: &Store, id: &str, end: &Ended) -> Option<Finding> {
     let found = suspects(store, id, if crash.is_empty() { last_trace(trace) } else { trace });
     let doing = line_after(&crash, "Description:").map(|d| short(d, 90));
     let error = after(&crash, "Description:").and_then(|r| r.lines().skip(1).map(str::trim).find(|l| !l.is_empty()));
-    let error = error.or_else(|| find("Exception in thread \"main\" ")).map(|e| short(e, 180));
+    let error = error.or_else(|| find("Exception in thread \"main\" ")).filter(|e| !e.starts_with('<'));
+    let error = error.or_else(|| all.iter().find_map(|t| t.lines().find_map(thrown))).map(|e| short(e, 180));
     let what = match (doing, error) {
         (Some(d), Some(e)) => format!("The game crashed. {d}: {e}"),
         (_, Some(e)) => format!("The game couldn't start: {e}"),
@@ -269,6 +270,13 @@ pub fn examine(store: &Store, id: &str, end: &Ended) -> Option<Finding> {
 }
 
 /// The last error in a log, from its message to the end.
+/// The error on a log line that names one, like `java.lang.NoSuchMethodError: ...`.
+fn thrown(line: &str) -> Option<&str> {
+    let text = line.rsplit_once("]: ").map_or(line, |l| l.1).trim();
+    let name = text.split([':', ' ']).next()?;
+    (name.contains('.') && (name.ends_with("Error") || name.ends_with("Exception"))).then_some(text)
+}
+
 fn last_trace(text: &str) -> &str {
     let at = text.rfind("Exception").or_else(|| text.rfind("Error")).unwrap_or(0);
     let start = text[..at].rfind("\n\n").unwrap_or_else(|| text[..at].rfind('\n').unwrap_or(0));
