@@ -79,6 +79,6 @@ if __name__ == "__main__":
                 u.PostMessageW(hwnd, 0x100, int(rest[1], 16), scan | 1)
                 u.PostMessageW(hwnd, 0x101, int(rest[1], 16), scan | 0xC0000001)
     elif verb == "close":
-        for hwnd, pid, _ in windows(name):
-            if pid == int(rest[0]):
+        for hwnd, pid, title in windows(name):
+            if pid == int(rest[0]) and title:  # untitled ones are helpers the program needs until it ends
                 u.PostMessageW(hwnd, 0x112, 0xF060, 0)  # what the X button sends
