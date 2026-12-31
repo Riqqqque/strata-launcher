@@ -1,8 +1,10 @@
 //! Mods in an instance, and finding new ones on Modrinth.
 use crate::{
+    icons::{self, Pixels},
     net::{Job, Task, get_json, inside, post_json, sha1_file},
-    store::{Instance, Res, Store, Tracked},
+    store::{Instance, Loader, Res, Store, Tracked, read_json, write_atomic},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -64,6 +66,9 @@ pub fn remove(store: &Store, id: &str, jar: &Jar) -> Res<()> {
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct About {
     pub id: String,
+    pub text: String,
+    /// Where its icon is inside the file.
+    pub icon: String,
     pub name: String,
     pub version: String,
 }
@@ -81,27 +86,53 @@ fn read_about(path: &Path) -> Option<About> {
         zip.by_name(name).ok()?.take(1 << 20).read_to_string(&mut text).ok()?;
         Some(text)
     };
-    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let text = |v: &Value| v.as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+    // One path, or one for each size.
+    let icon = |v: &Value| match v.as_object() {
+        Some(sizes) => {
+            sizes.iter().max_by_key(|(k, _)| k.parse::<u32>().unwrap_or(0)).map_or(String::new(), |i| text(i.1))
+        }
+        None => text(v),
+    };
     // Some mods put real line breaks inside these JSON strings, which JSON doesn't allow.
     let parse = |s: String| serde_json::from_str::<Value>(&s.replace(['\n', '\r', '\t'], " ")).ok();
     if let Some(v) = read("fabric.mod.json").and_then(parse) {
-        let name = v["name"].as_str().or(v["id"].as_str())?;
-        return Some(About { id: text(&v["id"]), name: name.into(), version: text(&v["version"]) });
+        let name = v["name"].as_str().or(v["id"].as_str())?.into();
+        let (id, version, about) = (text(&v["id"]), text(&v["version"]), text(&v["description"]));
+        return Some(About { id, name, version, text: about, icon: icon(&v["icon"]) });
+    }
+    if let Some(v) = read("quilt.mod.json").and_then(parse) {
+        let (q, more) = (&v["quilt_loader"], &v["quilt_loader"]["metadata"]);
+        let id = text(&q["id"]);
+        let name = more["name"].as_str().unwrap_or(&id).to_string();
+        let about = text(&more["description"]);
+        return Some(About { id, name, version: text(&q["version"]), text: about, icon: icon(&more["icon"]) });
     }
     if let Some(t) = read("META-INF/neoforge.mods.toml").or_else(|| read("META-INF/mods.toml")) {
         let version = toml_value(&t, "version").unwrap_or_default();
         let mut jar = || toml_line(&read("META-INF/MANIFEST.MF")?, "Implementation-Version:");
         let version = if version.contains("${") { jar().unwrap_or_default() } else { version };
+        let long = ["'''", "\"\"\""].iter().find_map(|q| t.split_once("description")?.1.split(q).nth(1));
+        let about = long.map(String::from).or_else(|| toml_value(&t, "description")).unwrap_or_default();
         return Some(About {
             id: toml_value(&t, "modId").unwrap_or_default(),
             name: toml_value(&t, "displayName")?,
             version,
+            text: about.split_whitespace().collect::<Vec<_>>().join(" "),
+            icon: toml_value(&t, "logoFile").unwrap_or_default(),
         });
     }
     let v = read("mcmod.info").and_then(parse)?;
     let v = v.get(0).or(v["modList"].get(0))?;
-    Some(About { id: text(&v["modid"]), name: v["name"].as_str()?.into(), version: text(&v["version"]) })
+    Some(About {
+        id: text(&v["modid"]),
+        name: v["name"].as_str()?.into(),
+        version: text(&v["version"]),
+        text: text(&v["description"]),
+        icon: text(&v["logoFile"]),
+    })
 }
+
 fn toml_line(text: &str, key: &str) -> Option<String> {
     text.lines().find_map(|l| l.strip_prefix(key)).map(|v| v.trim().into())
 }
@@ -129,7 +160,7 @@ pub fn contents(store: &Store, id: &str, jar: &Jar) -> HashSet<String> {
 /// Reads each file once per run.
 pub fn about(store: &Store, id: &str, jar: &Jar) -> About {
     static SEEN: Mutex<Option<HashMap<(String, u64), About>>> = Mutex::new(None);
-    let plain = || About { name: jar.file.trim_end_matches(".jar").into(), version: String::new(), id: String::new() };
+    let plain = || About { name: jar.file.trim_end_matches(".jar").into(), ..Default::default() };
     let Ok(path) = path(store, id, jar) else { return plain() };
     let key = (jar.file.clone(), fs::metadata(&path).map_or(0, |m| m.len()));
     if let Some(a) = SEEN.lock().unwrap().get_or_insert_default().get(&key) {
@@ -140,13 +171,61 @@ pub fn about(store: &Store, id: &str, jar: &Jar) -> About {
     a
 }
 
+/// The icon a mod carries inside its own file.
+pub fn own_icon(store: &Store, id: &str, jar: &Jar, about: &About) -> Option<Pixels> {
+    let key = format!("{}!{}", jar.file, about.icon);
+    icons::cached(&key).or_else(|| {
+        let mut zip = zip::ZipArchive::new(fs::File::open(path(store, id, jar).ok()?).ok()?).ok()?;
+        let mut bytes = vec![];
+        let entry = zip.by_name(about.icon.trim_start_matches("./")).ok()?;
+        entry.take(2 << 20).read_to_end(&mut bytes).ok()?;
+        icons::keep(&key, &bytes)
+    })
+}
+
 // Modrinth
+
+/// What Modrinth says about a mod.
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+pub struct Info {
+    pub title: String,
+    pub text: String,
+    pub icon: String,
+}
+
+static INFOS: Mutex<Option<HashMap<String, Info>>> = Mutex::new(None);
+
+/// What is already known, by project id or short name.
+pub fn info(store: &Store, project: &str) -> Option<Info> {
+    let mut all = INFOS.lock().unwrap();
+    all.get_or_insert_with(|| read_json(&store.home.join("cache/mods.json")).unwrap_or_default()).get(project).cloned()
+}
+/// Asks for the ones not known yet. Returns whether that brought anything new.
+pub fn learn(store: &Store, projects: &[String]) -> bool {
+    let missing: Vec<_> = projects.iter().filter(|p| info(store, p).is_none()).collect();
+    let mut news = false;
+    for some in missing.chunks(100) {
+        let Ok(found) = get_json(&format!("{API}/projects?ids={}", enc(&json!(some).to_string()))) else { break };
+        let mut all = INFOS.lock().unwrap();
+        let all = all.get_or_insert_default();
+        for v in found.as_array().into_iter().flatten() {
+            let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+            let info = Info { title: text("title"), text: text("description"), icon: text("icon_url") };
+            all.insert(text("id"), info.clone());
+            all.insert(text("slug"), info);
+            news = true;
+        }
+        let _ = write_atomic(&store.home.join("cache/mods.json"), json!(all).to_string().as_bytes());
+    }
+    news
+}
 
 #[derive(Clone, Debug)]
 pub struct Found {
     pub project: String,
     pub title: String,
     pub text: String,
+    pub icon: String,
 }
 
 pub fn enc(s: &str) -> String {
@@ -157,21 +236,56 @@ pub fn enc(s: &str) -> String {
     s.bytes().map(one).collect()
 }
 
+fn can_use_mods(loader: Loader) -> Res<&'static [&'static str]> {
+    if loader.moddable() {
+        Ok(loader.slugs())
+    } else {
+        Err("This instance has no mod loader, so it can't use mods.".into())
+    }
+}
+fn fits(version: &str, loaders: &[&str]) -> String {
+    format!("game_versions={}&loaders={}", enc(&json!([version]).to_string()), enc(&json!(loaders).to_string()))
+}
+
+/// Which of these mods have a version that fits, in the same order.
+pub fn that_fit(version: &str, loader: Loader, slugs: &[&'static str]) -> Res<Vec<&'static str>> {
+    if !loader.moddable() {
+        return Ok(vec![]);
+    }
+    let fits = fits(version, loader.slugs());
+    let ask = |slug: &str| get_json(&format!("{API}/project/{slug}/version?include_changelog=false&{fits}"));
+    let found: Vec<_> = std::thread::scope(|s| {
+        let asked: Vec<_> = slugs.iter().map(|slug| (*slug, s.spawn(|| ask(slug)))).collect();
+        asked.into_iter().map(|(slug, t)| (slug, t.join().unwrap_or(Err("Couldn't look up mods.".into())))).collect()
+    });
+    let mut all = vec![];
+    for (slug, versions) in found {
+        if versions?.as_array().is_some_and(|v| !v.is_empty()) {
+            all.push(slug);
+        }
+    }
+    Ok(all)
+}
+
 /// One page of mods that fit the instance, and how many there are in total.
 pub fn search(inst: &Instance, query: &str, offset: usize) -> Res<(Vec<Found>, usize)> {
-    let loader = inst.loader.slug().ok_or("This instance has no mod loader, so it can't use mods.")?;
+    let loaders: Vec<_> = can_use_mods(inst.loader)?.iter().map(|l| format!("categories:{l}")).collect();
     let facets = json!([
         ["project_type:mod"],
         [format!("versions:{}", inst.version)],
-        [format!("categories:{loader}")],
+        loaders,
         ["client_side:required", "client_side:optional"]
     ]);
     let (query, facets) = (enc(query.trim()), enc(&facets.to_string()));
     let v = get_json(&format!("{API}/search?limit={PAGE}&offset={offset}&query={query}&facets={facets}"))?;
     let text = |h: &Value, k: &str| h[k].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
     let hits = v["hits"].as_array().into_iter().flatten();
-    let found =
-        hits.map(|h| Found { project: text(h, "project_id"), title: text(h, "title"), text: text(h, "description") });
+    let found = hits.map(|h| Found {
+        project: text(h, "project_id"),
+        title: text(h, "title"),
+        text: text(h, "description"),
+        icon: text(h, "icon_url"),
+    });
     Ok((found.collect(), v["total_hits"].as_u64().unwrap_or(0) as usize))
 }
 
@@ -184,6 +298,8 @@ pub fn identify(store: &Store, id: &str) -> Res<Instance> {
     for j in all.iter().filter(|j| !known.contains(j.file.as_str())) {
         hashes.extend(path(store, id, j).ok().and_then(|p| sha1_file(&p).ok()).map(|h| (h, j.file.clone())));
     }
+    static UNKNOWN: Mutex<Vec<String>> = Mutex::new(vec![]);
+    hashes.retain(|h, _| !UNKNOWN.lock().unwrap().contains(h));
     let gone = inst.mods.values().any(|t| !all.iter().any(|j| j.file == t.file));
     if hashes.is_empty() && !gone {
         return Ok(inst);
@@ -198,6 +314,9 @@ pub fn identify(store: &Store, id: &str) -> Res<Instance> {
         i.mods.retain(|_, t| all.iter().any(|j| j.file == t.file));
         for (hash, file) in hashes {
             let project = found[&hash]["project_id"].as_str();
+            if project.is_none() && found.is_object() {
+                UNKNOWN.lock().unwrap().push(hash.clone());
+            }
             if let Some(project) = project {
                 i.mods.entry(project.into()).or_insert(Tracked {
                     file,
@@ -213,12 +332,7 @@ pub fn identify(store: &Store, id: &str) -> Res<Instance> {
 /// Installs a mod and what it needs. `Ok(false)` means it has no version for this instance.
 pub fn install(store: &Store, task: &Task, id: &str, project: &str, by_strata: bool) -> Res<bool> {
     let inst = identify(store, id)?;
-    let loader = inst.loader.slug().ok_or("This instance has no mod loader, so it can't use mods.")?;
-    let fits = format!(
-        "game_versions={}&loaders={}",
-        enc(&json!([inst.version]).to_string()),
-        enc(&json!([loader]).to_string())
-    );
+    let fits = fits(&inst.version, can_use_mods(inst.loader)?);
     let dir = folder(store, id);
     let (mut todo, mut seen, mut jobs, mut new) = (vec![(project.to_string(), true)], HashSet::new(), vec![], vec![]);
     let mut wake = vec![];
@@ -296,7 +410,7 @@ pub fn add_starters(store: &Store, task: &Task, id: &str) -> Res<()> {
     for (i, slug) in wanted.into_iter().enumerate() {
         task.check()?;
         (task.report)("Adding mods", i as f32 / total as f32);
-        if inst.loader.slug().is_some() {
+        if inst.loader.moddable() {
             install(store, task, id, &slug, true)?;
         }
         store.update(id, |i| i.starter.push(slug))?;
@@ -339,7 +453,10 @@ mod tests {
         };
         make(
             "f.jar",
-            &[("fabric.mod.json", "{\"id\":\"f\",\"name\":\"Fab\",\"version\":\"1.2\",\"description\":\"a\nb\"}")],
+            &[(
+                "fabric.mod.json",
+                "{\"icon\":{\"16\":\"s.png\",\"128\":\"b.png\"},\"id\":\"f\",\"name\":\"Fab\",\"version\":\"1.2\",\"description\":\"a\nb\"}",
+            )],
         );
         make(
             "n.jar",
@@ -352,9 +469,18 @@ mod tests {
             ],
         );
         make("o.jar", &[("mcmod.info", "[{\"modid\":\"o\",\"name\":\"Old\",\"version\":\"5\"}]")]);
+        make(
+            "q.jar",
+            &[(
+                "quilt.mod.json",
+                "{\"quilt_loader\":{\"id\":\"q\",\"version\":\"6\",\"metadata\":{\"name\":\"Quilted\"}}}",
+            )],
+        );
         fs::write(d.join("broken.jar"), b"not a zip").unwrap();
+        let f = about(&s, &id, &Jar { file: "f.jar".into(), on: true });
+        assert_eq!((f.text.as_str(), f.icon.as_str()), ("a b", "b.png"));
         let names: Vec<_> = jars(&s, &id).iter().map(|j| about(&s, &id, j)).map(|a| (a.name, a.version)).collect();
-        let want = [("broken", ""), ("Fab", "1.2"), ("Neo", "3.4"), ("Old", "5")];
+        let want = [("broken", ""), ("Fab", "1.2"), ("Neo", "3.4"), ("Old", "5"), ("Quilted", "6")];
         assert_eq!(names, want.map(|(a, b)| (a.to_string(), b.to_string())));
         fs::remove_dir_all(&s.home).unwrap();
     }

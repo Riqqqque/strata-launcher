@@ -1,8 +1,10 @@
 //! Connects the window to instances, downloads and running games.
 use crate::{
-    App, Card, FoundRow, LogLine, Look, ModRow, World, auth,
+    Amount, App, Card, FoundRow, LogLine, Look, ModRow, StarterRow, World, amount, auth,
     crash::{self, Ended, Finding, Fix},
-    frame, game, log,
+    frame, game,
+    icons::{self, Pixels},
+    log,
     mods::{self, Jar},
     net::{CANCELLED, Task},
     store::{self, Loader, Next, PRESETS, Recent, Res, SPEED, Settings, Store, next_to_play},
@@ -37,8 +39,9 @@ pub struct Launcher {
     busy: Mutex<Option<(String, Arc<AtomicBool>)>>,
     games: AtomicU64,
     editing: Mutex<String>,
-    targets: Mutex<Vec<String>>,
-    target: Mutex<String>,
+    /// The loaders and starter mods offered for a new instance.
+    new_loaders: Mutex<Vec<Loader>>,
+    new_mods: Mutex<Vec<&'static str>>,
     search: AtomicU64,
     query: Mutex<String>,
     installing: Mutex<Vec<(String, String)>>,
@@ -88,8 +91,8 @@ impl Launcher {
             busy: Mutex::default(),
             games: AtomicU64::new(0),
             editing: Mutex::default(),
-            targets: Mutex::default(),
-            target: Mutex::default(),
+            new_loaders: Mutex::default(),
+            new_mods: Mutex::default(),
             search: AtomicU64::new(0),
             query: Mutex::default(),
             installing: Mutex::default(),
@@ -205,6 +208,7 @@ impl Launcher {
                 tag: tag(&i.version, i.loader).into(),
                 art: art(&id),
                 running: running(&id),
+                moddable: i.loader.moddable(),
                 id: id.into(),
             })
             .collect();
@@ -233,7 +237,8 @@ impl Launcher {
         });
     }
 
-    fn edit(self: &Shared, id: &str, page: bool) {
+    /// Loads an instance into its page. `show` also opens the page: 0 Mods, 1 Options, 2 Logs.
+    fn edit(self: &Shared, id: &str, show: Option<i32>) {
         *self.editing.lock().unwrap() = id.into();
         let Some(inst) = self.check(self.store.get(id)) else { return };
         let running = game::is_running(&self.store, id);
@@ -249,7 +254,7 @@ impl Launcher {
             });
             ui.set_edit_preset(preset);
             ui.set_edit_running(running);
-            ui.set_edit_moddable(inst.loader.slug().is_some());
+            ui.set_edit_moddable(inst.loader.moddable());
             ui.set_edit_own_memory(inst.memory_mb.is_some());
             ui.set_edit_memory(shown as f32 / 1024.0);
             if ui.get_edit_id() != id {
@@ -259,7 +264,8 @@ impl Launcher {
             }
             ui.set_edit_id(id.into());
             ui.invoke_clear_name();
-            if page {
+            if let Some(tab) = show {
+                ui.set_edit_tab(tab);
                 ui.invoke_show(4);
             }
         });
@@ -273,46 +279,108 @@ impl Launcher {
             return;
         }
         thread::spawn(move || {
-            let Ok(inst) = me.store.get(&id) else { return };
-            let jars = mods::jars(&me.store, &id);
-            let mut rows: Vec<ModRow> = jars
-                .iter()
-                .map(|j| {
-                    let a = mods::about(&me.store, &id, j);
-                    let ours = inst.mods.values().any(|t| t.by_strata && t.file == j.file);
-                    let version: String = a.version.chars().take(40).collect();
-                    let from = if ours { "Part of the setup" } else { "Added by you" };
-                    let note = if version.is_empty() { from.into() } else { format!("{version}  ·  {from}") };
-                    ModRow { file: j.file.to_shared_string(), name: a.name.into(), note: note.into(), on: j.on }
+            // First what is known already, then once more with what had to be looked up.
+            let Some(projects) = me.draw_mods(&id) else { return };
+            let known = mods::identify(&me.store, &id).map(|i| i.mods.len()).unwrap_or_default();
+            let mut news = mods::learn(&me.store, &projects) || known > projects.len();
+            let icons: Vec<_> = projects.iter().filter_map(|p| mods::info(&me.store, p)).map(|i| i.icon).collect();
+            let arrived = AtomicBool::new(false);
+            icons::load(&me.store, &icons, |_, _| arrived.store(true, Relaxed));
+            news |= arrived.into_inner();
+            if news {
+                me.draw_mods(&id);
+            }
+        });
+    }
+
+    /// Shows the mods with everything known right now. Returns their Modrinth projects.
+    fn draw_mods(self: &Shared, id: &str) -> Option<Vec<String>> {
+        struct Line {
+            row: Shown,
+            icon: Option<Pixels>,
+        }
+        struct Shown {
+            file: String,
+            name: String,
+            tail: String,
+            note: String,
+            on: bool,
+            waiting: bool,
+        }
+        let inst = self.store.get(id).ok()?;
+        let jars = mods::jars(&self.store, id);
+        let mut projects = vec![];
+        let mut rows: Vec<Line> = jars
+            .iter()
+            .map(|j| {
+                let a = mods::about(&self.store, id, j);
+                let tracked = inst.mods.iter().find(|(_, t)| t.file == j.file);
+                let info = tracked.and_then(|(p, _)| {
+                    projects.push(p.clone());
+                    mods::info(&self.store, p)
+                });
+                let version: String = a.version.chars().take(30).collect();
+                let tail = match tracked {
+                    Some((_, t)) if t.by_strata => version,
+                    _ if version.is_empty() => "added by you".into(),
+                    _ => format!("{version}  ·  added by you"),
+                };
+                let icon = info.as_ref().and_then(|i| icons::cached(&i.icon));
+                let icon = icon.or_else(|| mods::own_icon(&self.store, id, j, &a));
+                let note = info.map(|i| i.text).filter(|t| !t.is_empty()).unwrap_or(a.text);
+                Line { row: Shown { file: j.file.clone(), name: a.name, tail, note, on: j.on, waiting: false }, icon }
+            })
+            .collect();
+        rows.sort_by_key(|l| l.row.name.to_lowercase());
+        let on = jars.iter().filter(|j| j.on).count();
+        // Mods that come with the first start are listed too, so nothing arrives unannounced.
+        let coming = if inst.loader.moddable() { self.store.pending(id, &inst) } else { vec![] };
+        let (here, waiting) = (rows.len(), coming.len());
+        rows.extend(coming.into_iter().map(|slug| {
+            let (name, what) = store::starter(&slug);
+            let (name, note, tail) = (name.into(), what.into(), String::new());
+            let icon = mods::info(&self.store, &slug).and_then(|i| icons::cached(&i.icon));
+            projects.push(slug.clone());
+            Line { row: Shown { file: slug, name, tail, note, on: true, waiting: true }, icon }
+        }));
+        let note = match (here, waiting) {
+            _ if !inst.loader.moddable() => "Mods need a loader, and this instance has none.".into(),
+            (0, 0) => "No mods yet.".into(),
+            (0, n) => format!("Strata adds these {n} when you first press Play."),
+            (all, 0) => format!("{on} of {all} on"),
+            (all, n) => format!("{on} of {all} on. {n} more get added when you press Play."),
+        };
+        let (me, id) = (self.clone(), id.to_string());
+        self.on_ui(move |ui| {
+            if *me.editing.lock().unwrap() != id {
+                return;
+            }
+            let rows: Vec<ModRow> = rows
+                .into_iter()
+                .map(|Line { row: r, icon }| ModRow {
+                    file: r.file.into(),
+                    name: r.name.into(),
+                    tail: r.tail.into(),
+                    note: r.note.into(),
+                    on: r.on,
+                    waiting: r.waiting,
+                    has_icon: icon.is_some(),
+                    icon: icon.map(slint::Image::from_rgba8).unwrap_or_default(),
                 })
                 .collect();
-            rows.sort_by_key(|r| r.name.to_lowercase());
-            let on = jars.iter().filter(|j| j.on).count();
-            let waiting = if inst.loader.slug().is_some() { me.store.pending(&id, &inst).len() } else { 0 };
-            let note = match (rows.len(), waiting) {
-                _ if inst.loader.slug().is_none() => "Mods need a loader, and this instance has none.".into(),
-                (0, 0) => "No mods yet.".into(),
-                (0, n) => format!("{n} mods get added on the first start."),
-                (all, 0) => format!("{on} of {all} on"),
-                (all, n) => format!("{on} of {all} on, {n} more on the next start"),
-            };
-            let me2 = me.clone();
-            me.on_ui(move |ui| {
-                if *me2.editing.lock().unwrap() != id {
-                    return;
+            let old = ui.get_edit_mods();
+            let same = old.row_count() == rows.len()
+                && old.iter().zip(&rows).all(|(a, b)| a.file == b.file && a.waiting == b.waiting);
+            if same {
+                for (i, r) in rows.into_iter().enumerate() {
+                    old.set_row_data(i, r);
                 }
-                let old = ui.get_edit_mods();
-                let same = old.row_count() == rows.len() && old.iter().zip(&rows).all(|(a, b)| a.file == b.file);
-                if same {
-                    for (i, r) in rows.into_iter().enumerate() {
-                        old.set_row_data(i, r);
-                    }
-                } else {
-                    ui.set_edit_mods(model(rows));
-                }
-                ui.set_edit_mods_note(note.into());
-            });
+            } else {
+                ui.set_edit_mods(model(rows));
+            }
+            ui.set_edit_mods_note(note.into());
         });
+        Some(projects)
     }
 
     // Playing
@@ -485,7 +553,7 @@ impl Launcher {
             }
             Fix::CheckFiles => self.play(&id, true),
             Fix::FindMod(name) => {
-                *self.target.lock().unwrap() = id;
+                self.edit(&id, None);
                 *self.query.lock().unwrap() = name.clone();
                 self.on_ui(move |ui| {
                     ui.set_find_text(name.into());
@@ -567,7 +635,7 @@ impl Launcher {
     fn other(self: &Shared, id: &str) {
         let Some(ui) = self.ui.upgrade() else { return };
         let gone = ui.get_worlds().row_data(ui.get_open_world() as usize).is_some_and(|w| w.gone);
-        if gone { self.forget_gone() } else { self.edit(id, true) }
+        if gone { self.forget_gone() } else { self.edit(id, Some(0)) }
     }
     /// The player has been told about these, so they leave the history.
     fn forget_gone(&self) {
@@ -580,24 +648,6 @@ impl Launcher {
 
     // Finding mods
 
-    fn show_targets(self: &Shared) {
-        let mut all: Vec<(String, String)> = PRESETS.iter().map(|p| (p.id.into(), p.name.into())).collect();
-        let own = self.store.instances().into_iter().filter(|(_, i)| i.loader.slug().is_some());
-        all.splice(0..0, own.map(|(id, i)| (id, i.name)));
-        let mut target = self.target.lock().unwrap();
-        if !all.iter().any(|(id, _)| *id == *target) {
-            let last = self.store.recents().into_iter().map(|r| r.id).find(|r| all.iter().any(|(id, _)| id == r));
-            *target = last.unwrap_or_else(|| PRESETS[0].id.into());
-        }
-        let at = all.iter().position(|(id, _)| *id == *target).map_or(-1, |i| i as i32);
-        let (ids, names): (Vec<_>, Vec<_>) = all.into_iter().unzip();
-        *self.targets.lock().unwrap() = ids;
-        self.on_ui(move |ui| {
-            ui.set_find_targets(model(names.iter().map(|n| n.to_shared_string()).collect()));
-            ui.set_find_target(at);
-        });
-    }
-
     fn find(self: &Shared, query: Option<String>, more: bool) {
         let turn = self.search.fetch_add(1, Relaxed) + 1;
         let query = match query {
@@ -607,7 +657,7 @@ impl Launcher {
             }
             None => self.query.lock().unwrap().clone(),
         };
-        let (me, id) = (self.clone(), self.target.lock().unwrap().clone());
+        let (me, id) = (self.clone(), self.editing.lock().unwrap().clone());
         let offset = match (more, self.ui.upgrade()) {
             (true, Some(ui)) => ui.get_found().row_count(),
             _ => 0,
@@ -617,6 +667,7 @@ impl Launcher {
             let result = me.store.get(&id).and_then(|i| mods::search(&i, &query, offset));
             let have = mods::identify(&me.store, &id).map(|i| i.mods).unwrap_or_default();
             let busy = me.installing.lock().unwrap().clone();
+            let icons: Vec<_> = result.iter().flat_map(|(f, _)| f).map(|f| f.icon.clone()).collect();
             let me2 = me.clone();
             me.on_ui(move |ui| {
                 // A newer search has started since.
@@ -628,6 +679,9 @@ impl Launcher {
                 match result {
                     Ok((found, total)) => {
                         let new = found.into_iter().map(|f| FoundRow {
+                            has_icon: icons::cached(&f.icon).is_some(),
+                            icon: icons::cached(&f.icon).map(slint::Image::from_rgba8).unwrap_or_default(),
+                            link: f.icon.into(),
                             state: match () {
                                 _ if have.contains_key(&f.project) => 2,
                                 _ if busy.contains(&(id.clone(), f.project.clone())) => 1,
@@ -649,6 +703,20 @@ impl Launcher {
                     }
                 }
             });
+            // Pictures come in one by one after the list is already there.
+            icons::load(&me.store, &icons, |link, icon| {
+                let link = link.to_string();
+                me.on_ui(move |ui| {
+                    let found = ui.get_found();
+                    for i in 0..found.row_count() {
+                        if let Some(mut row) = found.row_data(i).filter(|r| r.link == link) {
+                            row.icon = slint::Image::from_rgba8(icon.clone());
+                            row.has_icon = true;
+                            found.set_row_data(i, row);
+                        }
+                    }
+                });
+            });
         });
     }
 
@@ -664,7 +732,7 @@ impl Launcher {
     }
 
     fn install(self: &Shared, project: &str) {
-        let (me, id, project) = (self.clone(), self.target.lock().unwrap().clone(), project.to_string());
+        let (me, id, project) = (self.clone(), self.editing.lock().unwrap().clone(), project.to_string());
         self.installing.lock().unwrap().push((id.clone(), project.clone()));
         self.mark(&project, 1);
         thread::spawn(move || {
@@ -676,8 +744,9 @@ impl Launcher {
             me.installing.lock().unwrap().retain(|(i, p)| (i, p) != (&id, &project));
             let done = matches!(result, Ok(true));
             // The list may show another instance by now.
-            if *me.target.lock().unwrap() == id {
+            if *me.editing.lock().unwrap() == id {
                 me.mark(&project, if done { 2 } else { 0 });
+                me.list_mods();
             }
             match result {
                 Ok(true) => {}
@@ -693,7 +762,6 @@ impl Launcher {
         let me = self.clone();
         self.on_ui(|ui| {
             ui.set_new_problem("".into());
-            ui.set_new_loader(0);
             ui.set_new_start(0);
             ui.set_creating(true);
         });
@@ -715,26 +783,73 @@ impl Launcher {
         self.versions.lock().unwrap().get(ui.get_new_version() as usize).cloned()
     }
 
+    fn picked_loader(&self, ui: &App) -> Option<Loader> {
+        self.new_loaders.lock().unwrap().get(ui.get_new_loader() as usize).copied()
+    }
+
+    /// Offers the loaders that exist for the picked version.
     fn check_loaders(self: &Shared) {
         let Some(version) = self.ui.upgrade().and_then(|ui| self.picked_version(&ui)) else { return };
         let me = self.clone();
         thread::spawn(move || {
-            let able = game::loaders(&me.store, &version);
+            let found = game::loaders(&me.store, &version);
             let me2 = me.clone();
             me.on_ui(move |ui| {
                 if me2.picked_version(&ui).as_ref() != Some(&version) {
                     return;
                 }
-                match able {
-                    Ok(able) => {
-                        if !able[ui.get_new_loader() as usize] {
-                            ui.set_new_loader(able.iter().position(|a| *a).unwrap_or(3) as i32);
-                        }
-                        ui.set_able(model(able.to_vec()));
+                match found {
+                    Ok(all) => {
+                        let before = me2.picked_loader(&ui);
+                        let at = all.iter().position(|l| Some(*l) == before).unwrap_or(0);
+                        ui.set_new_loaders(model(all.iter().map(|l| l.label().into()).collect()));
+                        *me2.new_loaders.lock().unwrap() = all;
+                        ui.set_new_loader(at as i32);
                         ui.set_new_problem("".into());
+                        me2.check_starters();
                     }
                     Err(e) => ui.set_new_problem(e.into()),
                 }
+            });
+        });
+    }
+
+    /// Lists the exact mods a new instance would start with.
+    fn check_starters(self: &Shared) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let (Some(version), Some(loader)) = (self.picked_version(&ui), self.picked_loader(&ui)) else { return };
+        ui.set_new_loader_about(loader.about().into());
+        ui.set_new_checking(true);
+        self.new_mods.lock().unwrap().clear();
+        let me = self.clone();
+        thread::spawn(move || {
+            let found = mods::that_fit(&version, loader, &SPEED);
+            let slugs: Vec<String> = SPEED.iter().map(|s| s.to_string()).collect();
+            mods::learn(&me.store, &slugs);
+            let links: Vec<_> = slugs.iter().filter_map(|s| mods::info(&me.store, s)).map(|i| i.icon).collect();
+            icons::load(&me.store, &links, |_, _| {});
+            let me2 = me.clone();
+            me.on_ui(move |ui| {
+                if me2.picked_version(&ui).as_ref() != Some(&version) || me2.picked_loader(&ui) != Some(loader) {
+                    return;
+                }
+                ui.set_new_checking(false);
+                let fit = found.unwrap_or_else(|e| {
+                    ui.set_new_problem(e.into());
+                    vec![]
+                });
+                let row = |slug: &&str| {
+                    let (name, text) = store::starter(slug);
+                    let icon = mods::info(&me2.store, slug).and_then(|i| icons::cached(&i.icon));
+                    StarterRow {
+                        name: name.into(),
+                        text: text.into(),
+                        has_icon: icon.is_some(),
+                        icon: icon.map(slint::Image::from_rgba8).unwrap_or_default(),
+                    }
+                };
+                ui.set_new_mods(model(fit.iter().map(row).collect()));
+                *me2.new_mods.lock().unwrap() = fit;
             });
         });
     }
@@ -744,13 +859,16 @@ impl Launcher {
         let Some(version) = self.picked_version(&ui) else {
             return ui.set_new_problem("The list of versions hasn't loaded yet.".into());
         };
-        let loader = Loader::ALL[ui.get_new_loader().clamp(0, 3) as usize];
-        let speed = ui.get_new_start() == 0 && matches!(loader, Loader::Fabric | Loader::NeoForge);
+        let Some(loader) = self.picked_loader(&ui).filter(|_| !ui.get_new_checking()) else {
+            return ui.set_new_problem("Still looking up what fits. Try again in a second.".into());
+        };
+        let mods = if ui.get_new_start() == 0 { self.new_mods.lock().unwrap().clone() } else { vec![] };
         let name = if name.trim().is_empty() { "My instance" } else { name };
-        match self.store.create(name, &version, loader, if speed { &SPEED } else { &[] }) {
-            Ok(_) => {
+        match self.store.create(name, &version, loader, &mods) {
+            Ok(id) => {
                 ui.set_creating(false);
                 self.refresh(false);
+                self.edit(&id, Some(0));
             }
             Err(e) => ui.set_new_problem(e.into()),
         }
@@ -832,7 +950,7 @@ impl Launcher {
         let Some(ui) = self.ui.upgrade() else { return };
         let look = ui.global::<Look>();
         self.check(self.store.save_settings(&Settings {
-            memory_mb: if ui.get_own_memory() { (ui.get_memory() * 1024.0) as u32 } else { 0 },
+            memory_mb: if ui.get_own_memory() { (ui.get_memory() * 1024.0).round() as u32 } else { 0 },
             collector: ui.get_collector() as u8,
             high_priority: ui.get_high_priority(),
             window: ui.get_window_mode() as u8,
@@ -878,6 +996,13 @@ pub fn connect(ui: &App, me: &Shared) {
             ui.$name(move |$($arg),*| { $body; });
         }};
     }
+    let amounts = ui.global::<Amount>();
+    amounts
+        .on_parse(|text, kind| if kind == 1 { amount::memory(&text) } else { amount::percent(&text) }.unwrap_or(-1.0));
+    amounts.on_show(|value, kind| match kind {
+        1 => amount::show_memory(value).into(),
+        _ => format!("{}%", value.round()).into(),
+    });
     me.load_settings(ui);
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     ui.set_data_folder(me.store.home.to_string_lossy().replace('/', "\\").into());
@@ -896,13 +1021,13 @@ pub fn connect(ui: &App, me: &Shared) {
         stop.store(true, Relaxed)
     });
     on!(on_other, |me, id| me.other(&id));
-    on!(on_edit, |me, id| me.edit(&id, true));
+    on!(on_edit, |me, id, tab| me.edit(&id, Some(tab)));
     on!(on_page_shown, |me, page| match page {
         0 | 1 => me.refresh(false),
         2 => {
-            me.show_targets();
             me.find(None, false);
         }
+        4 => me.list_mods(),
         _ => {}
     });
     on!(on_open_folder, |me, id| {
@@ -921,11 +1046,11 @@ pub fn connect(ui: &App, me: &Shared) {
     on!(on_rename, |me, name| {
         me.edited(|id| me.store.rename(id, &name));
         let id = me.editing.lock().unwrap().clone();
-        me.edit(&id, false)
+        me.edit(&id, None)
     });
     on!(on_edit_memory_changed, |me| {
         let ui = me.ui.unwrap();
-        let mb = ui.get_edit_own_memory().then_some((ui.get_edit_memory() * 1024.0) as u32);
+        let mb = ui.get_edit_own_memory().then_some((ui.get_edit_memory() * 1024.0).round() as u32);
         me.edited(|id| me.store.update(id, |i| i.memory_mb = mb))
     });
     on!(on_toggle_mod, |me, file, on| {
@@ -939,14 +1064,23 @@ pub fn connect(ui: &App, me: &Shared) {
         });
         me.list_mods()
     });
+    on!(on_skip_starter, |me, slug| {
+        me.edited(|id| me.store.update(id, |i| i.starter.push(slug.to_string())));
+        me.list_mods()
+    });
     on!(on_add_mods, |me| {
-        *me.target.lock().unwrap() = me.editing.lock().unwrap().clone();
+        me.query.lock().unwrap().clear();
+        let ui = me.ui.unwrap();
+        ui.set_find_text("".into());
+        ui.set_find_note("".into());
+        ui.set_find_more(false);
+        ui.set_found(model(vec![]));
         me.ui.unwrap().invoke_show(2)
     });
     on!(on_newest_loader, |me| {
         me.edited(|id| me.store.update(id, |i| i.loader_version.clear()));
         let id = me.editing.lock().unwrap().clone();
-        me.edit(&id, false);
+        me.edit(&id, None);
         me.tell("The next start uses the newest version.", false, Action::None)
     });
     on!(on_check_files, |me| {
@@ -962,7 +1096,7 @@ pub fn connect(ui: &App, me: &Shared) {
                 let name = me.store.get(&new).map(|i| i.name).unwrap_or_default();
                 me.tell(format!("Made {name}."), false, Action::None);
                 me.refresh(false);
-                me.edit(&new, true);
+                me.edit(&new, Some(0));
             }
         })
     });
@@ -997,7 +1131,7 @@ pub fn connect(ui: &App, me: &Shared) {
                 let preset = ui.get_edit_preset();
                 me.refresh(false);
                 if preset {
-                    me.edit(&id, false);
+                    me.edit(&id, None);
                 } else {
                     ui.invoke_show(1);
                 }
@@ -1007,16 +1141,10 @@ pub fn connect(ui: &App, me: &Shared) {
 
     on!(on_search, |me, text| me.find(Some(text.into()), false));
     on!(on_more, |me| me.find(None, true));
-    on!(on_target_picked, |me| {
-        let at = me.ui.unwrap().get_find_target() as usize;
-        if let Some(id) = me.targets.lock().unwrap().get(at) {
-            *me.target.lock().unwrap() = id.clone();
-        }
-        me.find(None, false)
-    });
     on!(on_install, |me, project| me.install(&project));
     on!(on_start_create, |me| me.start_create());
     on!(on_version_picked, |me| me.check_loaders());
+    on!(on_loader_picked, |me| me.check_starters());
     on!(on_create, |me, name| me.create(&name));
     on!(on_save_settings, |me| me.save_settings());
     on!(on_scale_changed, |me| apply_scale(&me.ui.unwrap()));

@@ -21,7 +21,6 @@ const JAVA: &str =
     "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 const NEOFORGE: &str = "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge";
 const FORGE: &str = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json";
-const FABRIC: &str = "https://meta.fabricmc.net/v2/versions";
 /// Runs loader installers when the game itself uses an older Java, whose certificates have expired.
 const INSTALLER_JAVA: &str = "java-runtime-gamma";
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -160,29 +159,80 @@ fn forge_build(promos: &Value, mc: &str) -> Option<String> {
     ["recommended", "latest"].iter().find_map(|k| promos["promos"][format!("{mc}-{k}")].as_str()).map(Into::into)
 }
 
-/// Which loaders exist for a version, in the order of `Loader::ALL`.
-pub fn loaders(store: &Store, mc: &str) -> Res<[bool; 4]> {
-    let get = |url: &str, name: &str| cached_json(url, &store.home.join("cache").join(name));
-    let fabric = get(&format!("{FABRIC}/game"), "fabric.json")?;
-    Ok([
-        list(&fabric).any(|v| v["version"] == mc),
-        newest(&get(NEOFORGE, "neoforge.json")?, &neoforge_prefix(mc)).is_some(),
-        forge_build(&get(FORGE, "forge.json")?, mc).is_some(),
-        true,
-    ])
+/// Fabric and its relatives share one kind of server: the address, and what it calls the loader.
+fn meta(loader: Loader) -> Option<(&'static str, &'static str)> {
+    Some(match loader {
+        Loader::Fabric => ("https://meta.fabricmc.net/v2/versions", "loader"),
+        Loader::Quilt => ("https://meta.quiltmc.org/v3/versions", "loader"),
+        Loader::LegacyFabric => ("https://meta.legacyfabric.net/v2/versions", "loader"),
+        Loader::Ornithe => ("https://meta.ornithemc.net/v3/versions", "fabric-loader"),
+        _ => return None,
+    })
+}
+/// For file names.
+fn key(loader: Loader) -> String {
+    loader.label().to_lowercase().replace(' ', "-")
+}
+
+/// The loaders that exist for a version, in the order of `Loader::ALL`.
+pub fn loaders(store: &Store, mc: &str) -> Res<Vec<Loader>> {
+    let fits = |l: Loader| -> Res<bool> {
+        let get = |url: &str| cached_json(url, &store.home.join("cache").join(format!("{}.json", key(l))));
+        Ok(match l {
+            Loader::Vanilla => true,
+            Loader::NeoForge => newest(&get(NEOFORGE)?, &neoforge_prefix(mc)).is_some(),
+            Loader::Forge => forge_build(&get(FORGE)?, mc).is_some(),
+            _ => {
+                let known =
+                    list(&get(&format!("{}/game", meta(l).ok_or("Unknown loader")?.0))?).any(|v| v["version"] == mc);
+                // Quilt lists new versions before it can run them.
+                known && (l != Loader::Quilt || profile(l, mc, &loader_version(mc, l)?).is_ok())
+            }
+        })
+    };
+    let found: Vec<_> = std::thread::scope(|s| {
+        let asked: Vec<_> = Loader::ALL.iter().map(|l| (*l, s.spawn(|| fits(*l)))).collect();
+        asked.into_iter().map(|(l, t)| (l, t.join().unwrap_or(Err("Couldn't look up loaders.".into())))).collect()
+    });
+    let mut all = vec![];
+    for (l, fits) in found {
+        match fits {
+            Ok(true) => all.push(l),
+            Ok(false) => {}
+            // The small projects may be down without stopping everyone else.
+            Err(e) if matches!(l, Loader::Quilt | Loader::LegacyFabric | Loader::Ornithe) => crate::log::write(&e),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(all)
+}
+
+/// The newest finished build in a list that may be in any order.
+fn newest_build(all: &Value) -> Option<String> {
+    let order = |v: &str| v.split('.').map(|p| p.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    let names = || list(all).filter_map(|v| v["loader"]["version"].as_str());
+    names().filter(|v| !v.contains('-')).max_by_key(|v| order(v)).or(names().next()).map(Into::into)
+}
+
+/// What Fabric and its relatives need to start, as their server describes it.
+fn profile(loader: Loader, mc: &str, build: &str) -> Res<Vec<u8>> {
+    let (host, name) = meta(loader).ok_or("Unknown loader")?;
+    get(&format!("{host}/{name}/{mc}/{build}/profile/json")).map_err(|e| match e.contains("error 404") {
+        true => format!("{} isn't ready for Minecraft {mc} yet. Pick another loader or version.", loader.label()),
+        false => e,
+    })
 }
 
 /// Picks a loader build once. The instance keeps it from then on.
 fn loader_version(mc: &str, loader: Loader) -> Res<String> {
     let found = match loader {
         Loader::Vanilla => Some(String::new()),
-        Loader::Fabric => {
-            let l = get_json(&format!("{FABRIC}/loader/{mc}"))?;
-            let stable = list(&l).find(|v| v["loader"]["stable"] == true).or(l.get(0));
-            stable.and_then(|v| v["loader"]["version"].as_str()).map(Into::into)
-        }
         Loader::NeoForge => newest(&get_json(NEOFORGE)?, &neoforge_prefix(mc)),
         Loader::Forge => forge_build(&get_json(FORGE)?, mc),
+        _ => {
+            let (host, name) = meta(loader).ok_or("Unknown loader")?;
+            newest_build(&get_json(&format!("{host}/{name}/{mc}"))?)
+        }
     };
     found.ok_or_else(|| format!("{} isn't available for Minecraft {mc} yet.", loader.label()))
 }
@@ -197,13 +247,6 @@ fn loader(store: &Store, task: &Task, inst: &Instance) -> Res<Value> {
     let (mc, build) = (&inst.version, &inst.loader_version);
     let url = match inst.loader {
         Loader::Vanilla => return vanilla(store, task, mc),
-        Loader::Fabric => {
-            let path = version_file(store, &format!("fabric-loader-{build}-{mc}"))?;
-            if read_json::<Value>(&path).is_err() {
-                write_atomic(&path, &get(&format!("{FABRIC}/loader/{mc}/{build}/profile/json"))?)?;
-            }
-            return read_json(&path);
-        }
         Loader::NeoForge => {
             format!(
                 "https://maven.neoforged.net/releases/net/neoforged/neoforge/{build}/neoforge-{build}-installer.jar"
@@ -212,6 +255,18 @@ fn loader(store: &Store, task: &Task, inst: &Instance) -> Res<Value> {
         Loader::Forge => {
             let v = forge_name(mc, build);
             format!("https://maven.minecraftforge.net/net/minecraftforge/forge/{v}/forge-{v}-installer.jar")
+        }
+        _ => {
+            // Legacy Fabric and Ornithe call their versions the same as Fabric does.
+            let file = match inst.loader {
+                Loader::Fabric => format!("fabric-loader-{build}-{mc}"),
+                l => format!("{}-{build}-{mc}", key(l)),
+            };
+            let path = version_file(store, &file)?;
+            if read_json::<Value>(&path).is_err() {
+                write_atomic(&path, &profile(inst.loader, mc, build)?)?;
+            }
+            return read_json(&path);
         }
     };
     let name = inst.loader.label();
@@ -517,8 +572,11 @@ pub fn prepare(store: &Store, task: &Task, id: &str) -> Res<Ready> {
     let java_major = base["javaVersion"]["majorVersion"].as_u64().unwrap_or(8);
     collector(settings.collector, java_major, &mut jvm);
     jvm.extend(log_arg);
-    if inst.loader == Loader::Fabric {
-        jvm.push("-Dfabric.noGui=true".into()); // Its error window would keep the game half alive. Strata explains instead.
+    // Their error windows would keep the game half alive. Strata explains instead.
+    match inst.loader {
+        Loader::Quilt => jvm.push("-Dloader.noGui=true".into()),
+        l if meta(l).is_some() => jvm.push("-Dfabric.noGui=true".into()),
+        _ => {}
     }
     let mb = memory(&inst, &settings, mods::jars(store, id).len());
     // Mojang asks for 2 GB at once in new versions, which fails when the player allows less.
@@ -643,6 +701,13 @@ mod tests {
         assert_eq!(neoforge_prefix("26.4.1"), "26.4.1.");
         let all = json!({"versions":["21.1.1","21.11.1","21.11.2","21.11.3-beta"]});
         assert_eq!(newest(&all, "21.11."), Some("21.11.2".into()));
+    }
+    #[test]
+    fn the_newest_finished_build_wins_in_any_order() {
+        let all = |v: &[&str]| json!(v.iter().map(|v| json!({"loader": {"version": v}})).collect::<Vec<_>>());
+        assert_eq!(newest_build(&all(&["0.20.0-beta.9", "0.9.2", "0.30.2", "0.30.10"])), Some("0.30.10".into()));
+        assert_eq!(newest_build(&all(&["1.0-beta.2", "1.0-beta.1"])), Some("1.0-beta.2".into()));
+        assert_eq!(newest_build(&json!([])), None);
     }
     #[test]
     fn only_one_collector_is_ever_passed() {

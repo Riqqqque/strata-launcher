@@ -4828,6 +4828,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "i-slint-core",
+ "image",
  "serde",
  "serde_json",
  "sha1",

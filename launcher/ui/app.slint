@@ -1,5 +1,5 @@
-import { Look, Ease, Icons, Icon, Press, Button, IconButton, Go, Switch, Choice, Range, Field, Scroll, Row, Dropdown, Rise } from "parts.slint";
-export { Look }
+import { Look, Ease, Icons, Icon, Press, Button, IconButton, Go, Switch, Choice, Range, Amount, Field, Scroll, Row, Badge, Dropdown, Rise } from "parts.slint";
+export { Look, Amount }
 
 // A panel on the Play page.
 export struct World {
@@ -13,12 +13,14 @@ export struct World {
     gone: bool,
     running: bool,
 }
-export struct Card { id: string, name: string, tag: string, art: int, running: bool }
-export struct ModRow { file: string, name: string, note: string, on: bool }
+export struct Card { id: string, name: string, tag: string, art: int, running: bool, moddable: bool }
+// waiting: comes with the next start, and `file` is its Modrinth name
+export struct ModRow { file: string, name: string, tail: string, note: string, on: bool, waiting: bool, icon: image, has-icon: bool }
+export struct StarterRow { name: string, text: string, icon: image, has-icon: bool }
 // level: 0 normal, 1 warning, 2 error
 export struct LogLine { text: string, level: int }
 // state: 0 install, 1 installing, 2 installed
-export struct FoundRow { project: string, name: string, text: string, state: int }
+export struct FoundRow { project: string, name: string, text: string, state: int, icon: image, has-icon: bool, link: string }
 
 global Art {
     // The four presets first, then the scenes for the player's own instances.
@@ -26,6 +28,11 @@ global Art {
         @image-url("../assets/pvp.jpg"), @image-url("../assets/skyblock.jpg"), @image-url("../assets/bedwars.jpg"), @image-url("../assets/survival.jpg"),
         @image-url("../assets/dawn.jpg"), @image-url("../assets/cherry.jpg"), @image-url("../assets/island.jpg"),
         @image-url("../assets/autumn.jpg"), @image-url("../assets/valley.jpg"), @image-url("../assets/frost.jpg"),
+    ];
+    // The last six again, made for the small cards, where the big ones would shimmer.
+    out property <[image]> small: [
+        @image-url("../assets/dawn-small.jpg"), @image-url("../assets/cherry-small.jpg"), @image-url("../assets/island-small.jpg"),
+        @image-url("../assets/autumn-small.jpg"), @image-url("../assets/valley-small.jpg"), @image-url("../assets/frost-small.jpg"),
     ];
     // Where the interesting part of each picture is, from left to right.
     out property <[float]> focus: [0.44, 0.37, 0.46, 0.4, 0.24, 0.66, 0.5, 0.8, 0.6, 0.5];
@@ -185,6 +192,7 @@ component InstanceCard inherits Rectangle {
     in property <string> busy-text;
     in property <float> busy-part;
     callback play;
+    callback mods;
     callback edit;
     callback cancel;
     property <bool> shown;
@@ -192,50 +200,61 @@ component InstanceCard inherits Rectangle {
     opacity: shown || !Look.motion ? 1 : 0;
     animate opacity { duration: Look.t(320ms); delay: Look.t(min(n, 12) * 38ms); }
     Rectangle {
-        y: root.shown || !Look.motion ? (over.has-hover ? -2px : 0px) : 14px;
+        y: root.shown || !Look.motion ? 0px : 14px;
         height: parent.height;
         border-radius: Look.r(13px);
         clip: true;
-        background: over.has-hover ? Look.fill2 : Look.fill;
-        animate background { duration: Look.t(200ms); }
+        background: over.has-hover ? #ffffff2b : Look.fill;
+        animate background { duration: Look.t(260ms); easing: ease-out; }
         animate y { duration: Look.t(420ms); easing: Ease.soft; }
-        over := TouchArea { }
-        Image {
-            y: 0px;
-            width: parent.width;
-            height: 86px;
-            source: Art.all[root.card.art];
-            image-fit: cover;
-            accessible-role: none;
-        }
-        VerticalLayout {
-            y: 86px;
-            height: parent.height - 86px;
-            padding: 13px;
-            padding-top: 11px;
-            Text { text: root.card.name; font-size: 14px; font-weight: 700; overflow: elide; }
-            Text { text: root.busy ? root.busy-text : root.card.tag; color: Look.dim; overflow: elide; }
-            Rectangle { height: 10px; }
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-                Button {
-                    height: 32px;
-                    pad: 12px;
-                    text: root.busy ? "Cancel" : root.card.running ? "Running" : "Play";
-                    enabled: !root.card.running;
-                    clicked => { if (root.busy) { root.cancel(); } else { root.play(); } }
+        // Everything sits inside, so moving onto a button still counts as being on the card.
+        over := TouchArea {
+            Rectangle {
+                y: 0px;
+                height: 86px;
+                clip: true;
+                Image {
+                    property <float> grow: over.has-hover ? 1.09 : 1;
+                    width: parent.width * grow;
+                    height: parent.height * grow;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    source: Art.small[root.card.art - 4];
+                    image-fit: cover;
+                    accessible-role: none;
+                    animate grow { duration: Look.t(700ms); easing: Ease.soft; }
                 }
-                Button { height: 32px; pad: 12px; text: "Edit"; clicked => { root.edit(); } }
             }
-        }
-        if root.busy: Rectangle {
-            x: 0px;
-            y: parent.height - 3px;
-            height: 3px;
-            width: parent.width * root.busy-part;
-            background: Look.accent;
-            animate width { duration: Look.t(260ms); easing: ease-out; }
+            VerticalLayout {
+                y: 86px;
+                height: parent.height - 86px;
+                padding: 13px;
+                padding-top: 11px;
+                Text { text: root.card.name; font-size: 14px; font-weight: 700; overflow: elide; }
+                Text { text: root.busy ? root.busy-text : root.card.tag; color: Look.dim; overflow: elide; }
+                Rectangle { height: 10px; }
+                HorizontalLayout {
+                    spacing: 5px;
+                    alignment: start;
+                    Button {
+                        height: 32px;
+                        pad: 11px;
+                        text: root.busy ? "Cancel" : root.card.running ? "Running" : "Play";
+                        enabled: !root.card.running;
+                        clicked => { if (root.busy) { root.cancel(); } else { root.play(); } }
+                    }
+                    if root.card.moddable: Button { height: 32px; pad: 11px; text: "Mods"; clicked => { root.mods(); } }
+                    Button { height: 32px; pad: 11px; text: "Edit"; clicked => { root.edit(); } }
+                }
+            }
+            if root.busy: Rectangle {
+                x: 0px;
+                y: parent.height - 3px;
+                height: 3px;
+                width: parent.width * root.busy-part;
+                background: Look.accent;
+                animate width { duration: Look.t(260ms); easing: ease-out; }
+            }
         }
     }
 }
@@ -341,7 +360,7 @@ export component App inherits Window {
     min-width: 900px;
     min-height: 560px;
 
-    // 0 Play, 1 Instances, 2 Mods, 3 Settings, 4 one instance
+    // 0 Play, 1 Instances, 2 adding mods to one instance, 3 Settings, 4 one instance
     in-out property <int> page: 0;
     in-out property <int> open-world: 0;
     in property <[World]> worlds;
@@ -368,16 +387,17 @@ export component App inherits Window {
     in-out property <float> edit-memory: 4;
     in-out property <int> edit-tab;
 
-    in property <[string]> find-targets;
-    in-out property <int> find-target: -1;
     in property <[FoundRow]> found;
     in-out property <string> find-text <=> query.text;
-    in property <string> find-note;
-    in property <bool> find-more;
+    in-out property <string> find-note;
+    in-out property <bool> find-more;
     in property <bool> finding;
 
     in property <[string]> versions;
-    in property <[bool]> able: [true, true, true, true];
+    in property <[string]> new-loaders;
+    in property <string> new-loader-about;
+    in property <[StarterRow]> new-mods;
+    in-out property <bool> new-checking;
     in-out property <bool> creating;
     in-out property <int> new-version;
     in-out property <int> new-loader;
@@ -415,7 +435,7 @@ export component App inherits Window {
     callback play(string);
     callback cancel;
     callback other(string);
-    callback edit(string);
+    callback edit(string, int);
     callback open-folder(string);
     callback open-mods-folder(string);
     callback rename(string);
@@ -423,6 +443,7 @@ export component App inherits Window {
     callback toggle-mod(string, bool);
     callback remove-mod(string);
     callback add-mods;
+    callback skip-starter(string);
     callback newest-loader;
     callback check-files;
     callback copy;
@@ -438,10 +459,10 @@ export component App inherits Window {
     callback open-launcher-logs;
     callback search(string);
     callback more;
-    callback target-picked;
     callback install(string);
     callback start-create;
     callback version-picked;
+    callback loader-picked;
     callback create(string);
     callback notice-clicked;
     callback save-settings;
@@ -483,9 +504,9 @@ export component App inherits Window {
     public function clear-name() { edit-field.text = root.edit-name; }
 
     property <bool> dimmed: page != 0;
-    // One instance sits between its own tab and the next one.
-    property <int> edit-place: edit-preset ? 1 : 3;
-    property <int> at: page == 4 ? edit-place : page * 2;
+    // From left to right. One instance and adding mods to it sit right after the tab they belong to.
+    property <int> edit-place: edit-preset ? 1 : 5;
+    property <int> at: page == 0 ? 0 : page == 1 ? 4 : page == 3 ? 8 : page == 2 ? edit-place + 1 : edit-place;
 
     forward-focus: keys;
     keys := FocusScope {
@@ -494,6 +515,7 @@ export component App inherits Window {
                 if (root.crashed) { root.crashed = false; }
                 else if (root.asking) { root.answered(false); }
                 else if (root.creating) { root.creating = false; }
+                else if (root.page == 2) { root.show(4); }
                 else if (root.page == 4) { root.show(root.edit-preset ? 0 : 1); }
                 return accept;
             }
@@ -584,11 +606,11 @@ export component App inherits Window {
             y: 14px;
             width: tabs.preferred-width;
             height: 34px;
-            property <int> current: root.page == 4 ? (root.edit-preset ? 0 : 1) : root.page;
-            property <length> left: current == 0 ? 0px : current == 1 ? b0.width : current == 2 ? b0.width + b1.width : b0.width + b1.width + b2.width;
+            property <int> current: root.page == 3 ? 2 : root.page == 0 || (root.page != 1 && root.edit-preset) ? 0 : 1;
+            property <length> left: current == 0 ? 0px : current == 1 ? b0.width : b0.width + b1.width;
             Rectangle {
                 x: nav.left;
-                width: nav.current == 0 ? b0.width : nav.current == 1 ? b1.width : nav.current == 2 ? b2.width : b3.width;
+                width: nav.current == 0 ? b0.width : nav.current == 1 ? b1.width : b2.width;
                 border-radius: Look.r(9px);
                 background: Look.fill2;
                 animate x, width { duration: Look.t(380ms); easing: Ease.soft; }
@@ -596,15 +618,14 @@ export component App inherits Window {
             tabs := HorizontalLayout {
                 b0 := NavTab { text: "Play"; on: nav.current == 0; clicked => { root.show(0); } }
                 b1 := NavTab { text: "Instances"; on: nav.current == 1; clicked => { root.show(1); } }
-                b2 := NavTab { text: "Mods"; on: nav.current == 2; clicked => { root.show(2); } }
-                b3 := NavTab { text: "Settings"; on: nav.current == 3; clicked => { root.show(3); } }
+                b2 := NavTab { text: "Settings"; on: nav.current == 2; clicked => { root.show(3); } }
             }
         }
     }
 
     // Instances
     instances-page := Page {
-        place: 2;
+        place: 4;
         current: root.at;
         width: root.width;
         height: root.height - 62px;
@@ -638,7 +659,8 @@ export component App inherits Window {
                     busy-text: root.busy-text;
                     busy-part: root.busy-part;
                     play => { root.play(c.id); }
-                    edit => { root.edit(c.id); }
+                    mods => { root.edit(c.id, 0); }
+                    edit => { root.edit(c.id, 1); }
                     cancel => { root.cancel(); }
                 }
                 Press {
@@ -663,9 +685,9 @@ export component App inherits Window {
         }
     }
 
-    // Mods
+    // Adding mods to one instance
     mods-page := Page {
-        place: 4;
+        place: root.edit-place + 1;
         current: root.at;
         width: root.width;
         height: root.height - 62px;
@@ -674,24 +696,27 @@ export component App inherits Window {
             y: 8px;
             width: parent.width - 40px;
             height: 37px;
-            spacing: 10px;
-            Heading { text: "Find mods"; vertical-alignment: center; }
-            Rectangle { horizontal-stretch: 1; }
-            Text { text: "Add to"; color: Look.dim; vertical-alignment: center; }
-            Dropdown {
-                label: "Instance to add mods to";
-                options: root.find-targets;
-                current: root.find-target;
-                empty: "No instance";
-                list-width: 260px;
-                picked(i) => { root.find-target = i; root.target-picked(); }
+            spacing: 8px;
+            IconButton { size: 37px; icon: Icons.back; label: "Back"; clicked => { root.show(4); } }
+            Rectangle { width: 4px; }
+            VerticalLayout {
+                alignment: center;
+                Heading { text: "Add mods to " + root.edit-name; overflow: elide; }
             }
+            VerticalLayout {
+                alignment: center;
+                padding-top: 6px;
+                Text { text: root.edit-tag; color: Look.dim; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Done"; clicked => { root.show(4); } }
         }
         query := Field {
             x: 20px;
             y: 60px;
             width: parent.width - 40px;
-            hint: "Search mods";
+            hint: "Search mods that fit " + root.edit-tag;
+            label: "Search mods";
             edited => { wait.stop(); wait.start(); }
             accepted => { root.search(self.text); }
         }
@@ -708,6 +733,9 @@ export component App inherits Window {
             height: parent.height - 120px;
             for f[i] in root.found: Row {
                 n: mod(i, 30);
+                badge: true;
+                picture: f.icon;
+                has-picture: f.has-icon;
                 title: f.name;
                 note: f.text;
                 Button {
@@ -804,11 +832,35 @@ export component App inherits Window {
                 height: parent.height - 48px;
                 for m[i] in root.edit-mods: Row {
                     n: i;
+                    badge: true;
+                    picture: m.icon;
+                    has-picture: m.has-icon;
                     title: m.name;
+                    tail: m.tail;
                     note: m.note;
                     faded: !m.on;
-                    IconButton { size: 32px; quiet: true; danger: true; icon: Icons.bin; label: "Remove " + m.name; clicked => { root.remove-mod(m.file); } }
-                    VerticalLayout {
+                    if m.waiting: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 26px;
+                            border-radius: Look.r(8px);
+                            background: #cfe4f71f;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text { text: "Not added yet"; color: Look.accent; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                    IconButton {
+                        size: 32px;
+                        quiet: true;
+                        danger: true;
+                        icon: Icons.bin;
+                        label: "Remove " + m.name;
+                        clicked => { if (m.waiting) { root.skip-starter(m.file); } else { root.remove-mod(m.file); } }
+                    }
+                    if !m.waiting: VerticalLayout {
                         alignment: center;
                         Switch { on: m.on; label: m.name; clicked => { root.toggle-mod(m.file, !m.on); } }
                     }
@@ -884,11 +936,11 @@ export component App inherits Window {
             if root.edit-own-memory: Row {
                 n: 2;
                 title: "Most this game can use";
+                note: "Drag, or type something like 6 GB or 6144 MB";
                 Range {
                     label: "Most this game can use";
-                    low: 1; high: root.most-memory; step: 0.5;
+                    kind: 1; low: 1; high: root.most-memory; step: 0.25;
                     value <=> root.edit-memory;
-                    shown: round(self.value * 10) / 10 + " GB";
                     released => { root.edit-memory-changed(); }
                 }
             }
@@ -945,7 +997,7 @@ export component App inherits Window {
 
     // Settings
     settings-page := Page {
-        place: 6;
+        place: 8;
         current: root.at;
         width: root.width;
         height: root.height - 62px;
@@ -1034,12 +1086,12 @@ export component App inherits Window {
                     n: 2;
                     title: "Background dim";
                     note: "On pages other than Play";
-                    Range { label: "Background dim"; low: 40; high: 98; value <=> root.dim; shown: round(self.value) + "%"; released => { root.save-settings(); } }
+                    Range { label: "Background dim"; low: 40; high: 98; value <=> root.dim; released => { root.save-settings(); } }
                 }
                 Row {
                     n: 3;
                     title: "Interface size";
-                    Range { label: "Interface size"; low: 80; high: 130; step: 5; value <=> root.scale; shown: round(self.value) + "%"; released => { root.scale-changed(); root.save-settings(); } }
+                    Range { label: "Interface size"; low: 80; high: 130; step: 5; value <=> root.scale; released => { root.scale-changed(); root.save-settings(); } }
                 }
                 Row {
                     n: 4;
@@ -1073,7 +1125,8 @@ export component App inherits Window {
                 if root.own-memory: Row {
                     n: 2;
                     title: "Most a game can use";
-                    Range { label: "Most a game can use"; low: 1; high: root.most-memory; step: 0.5; value <=> root.memory; shown: round(self.value * 10) / 10 + " GB"; released => { root.save-settings(); } }
+                    note: "Drag, or type something like 6 GB or 6144 MB";
+                    Range { label: "Most a game can use"; kind: 1; low: 1; high: root.most-memory; step: 0.25; value <=> root.memory; released => { root.save-settings(); } }
                 }
                 Row {
                     n: 3;
@@ -1147,34 +1200,79 @@ export component App inherits Window {
     Dialog {
         on: root.creating;
         title: "New instance";
+        wide: 480px;
         dismissed => { root.creating = false; }
         changed on => { if (self.on) { name.text = ""; name.take-focus(); } }
         Label { text: "Name"; }
         name := Field { hint: "My instance"; label: "Name"; limit: 40; accepted => { root.create(self.text); } }
-        Label { text: "Minecraft version"; }
-        Dropdown {
-            horizontal-stretch: 1;
-            label: "Minecraft version";
-            options: root.versions;
-            current: root.new-version;
-            height: 40px;
-            picked(i) => { root.new-version = i; root.version-picked(); }
+        HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                width: 215px;
+                Label { text: "Minecraft version"; }
+                Dropdown {
+                    label: "Minecraft version";
+                    options: root.versions;
+                    current: root.new-version;
+                    empty: "Loading";
+                    height: 40px;
+                    picked(i) => { root.new-version = i; root.version-picked(); }
+                }
+            }
+            VerticalLayout {
+                width: 215px;
+                Label { text: "Mod loader"; }
+                Dropdown {
+                    label: "Mod loader";
+                    options: root.new-loaders;
+                    current: root.new-loader;
+                    empty: "Loading";
+                    height: 40px;
+                    picked(i) => { root.new-loader = i; root.loader-picked(); }
+                }
+            }
         }
-        Label { text: "Loader"; }
-        Choice {
-            cell: 91px;
-            options: ["Fabric", "NeoForge", "Forge", "None"];
-            able: root.able;
-            current: root.new-loader;
-            picked(i) => { root.new-loader = i; }
+        VerticalLayout {
+            padding-top: 7px;
+            Text { text: root.new-loader-about; color: Look.dim; font-size: 12.5px; }
         }
         Label { text: "Start with"; }
         Choice {
-            cell: 182px;
-            options: ["Speed mods", "Empty"];
-            able: [root.new-loader == 0 || root.new-loader == 1, true];
-            current: root.new-loader > 1 ? 1 : root.new-start;
+            cell: 217px;
+            options: ["Performance mods", "Nothing"];
+            able: [root.new-checking || root.new-mods.length > 0, true];
+            current: root.new-checking || root.new-mods.length > 0 ? root.new-start : 1;
             picked(i) => { root.new-start = i; }
+        }
+        starters := Rectangle {
+            property <bool> listed: root.new-start == 0 && root.new-mods.length > 0 && !root.new-checking;
+            height: listed ? root.new-mods.length * 24px + 34px : 30px;
+            clip: true;
+            animate height { duration: Look.t(320ms); easing: Ease.soft; }
+            if starters.listed: VerticalLayout {
+                y: 10px;
+                height: self.preferred-height;
+                for m in root.new-mods: HorizontalLayout {
+                    height: 24px;
+                    spacing: 9px;
+                    VerticalLayout {
+                        alignment: center;
+                        Badge { width: 18px; picture: m.icon; has-picture: m.has-icon; }
+                    }
+                    Text { width: 118px; text: m.name; font-weight: 600; vertical-alignment: center; }
+                    Text { text: m.text; color: Look.dim; vertical-alignment: center; }
+                }
+                Text { height: 22px; text: "These come from Modrinth. Turn off or remove any of them later."; color: Look.dim; font-size: 12.5px; vertical-alignment: bottom; }
+            }
+            if !starters.listed: Text {
+                x: 0px;
+                y: 10px;
+                color: Look.dim;
+                font-size: 12.5px;
+                text: root.new-checking ? "Looking up which ones fit"
+                    : root.new-mods.length == 0 ? "There are no performance mods for this version and loader."
+                    : "No mods. Add your own afterwards.";
+            }
         }
         if root.new-problem != "": VerticalLayout {
             padding-top: 14px;

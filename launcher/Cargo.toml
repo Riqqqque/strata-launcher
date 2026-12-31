@@ -13,6 +13,7 @@ drive = []
 base64 = "0.22"
 # Only for the motion setting, which Slint has no public way to change. Must match `slint`.
 i-slint-core = { version = "=1.19.1", default-features = false, features = ["std"] }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"

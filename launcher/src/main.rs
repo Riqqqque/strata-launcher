@@ -1,4 +1,5 @@
 #![cfg_attr(all(not(debug_assertions), not(feature = "drive")), windows_subsystem = "windows")]
+mod amount;
 mod app;
 mod auth;
 mod crash;
@@ -6,6 +7,7 @@ mod crash;
 mod drive;
 mod frame;
 mod game;
+mod icons;
 mod log;
 mod mods;
 mod net;

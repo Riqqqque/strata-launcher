@@ -1,6 +1,6 @@
 # Strata
 
-A fast, open source Minecraft launcher. It works on Windows with Fabric, NeoForge and Forge. You sign in on Microsoft's own page, and it checks that the account owns Minecraft: Java Edition before a game starts. Strata is waiting for [Mojang's approval](docs/SIGN-IN.md), so sign-in doesn't work yet and there is no release.
+A fast, open source Minecraft launcher. It works on Windows with Fabric, NeoForge, Forge, Quilt, Legacy Fabric and Ornithe. You sign in on Microsoft's own page, and it checks that the account owns Minecraft: Java Edition before a game starts. Strata is waiting for [Mojang's approval](docs/SIGN-IN.md), so sign-in doesn't work yet and there is no release.
 
 ## Build the launcher
 

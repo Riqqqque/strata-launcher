@@ -36,6 +36,7 @@ export global Icons {
     out property <string> max: "M5 5h8v8h-8z";
     out property <string> restore: "M4.5 6.500h7v7h-7zM7 6.500V4.500h6.500v6.500h-2";
     out property <string> folder: "M2.500 14V4.500h4.500l1.700 2h6.800V14z";
+    out property <string> block: "M9 2.500 15 6v6l-6 3.500L3 12V6zM3 6l6 3.500L15 6M9 9.500v6";
     out property <string> bin: "M3.500 5h11M7 5V3h4v2M5 5l.7 10h6.600L13 5";
 }
 
@@ -146,7 +147,6 @@ export component Go inherits Rectangle {
     press := Press {
         label: root.text;
         enabled: root.enabled && !root.busy;
-        y: self.hover && !self.down ? -1px : 0px;
         height: root.size;
         width: root.width;
         border-radius: Look.r(11px);
@@ -154,7 +154,6 @@ export component Go inherits Rectangle {
         drop-shadow-color: self.hover ? #00000055 : #00000000;
         drop-shadow-blur: 22px;
         drop-shadow-offset-y: 8px;
-        animate y { duration: Look.t(250ms); easing: Ease.soft; }
         animate drop-shadow-color { duration: Look.t(250ms); }
         clicked => { root.clicked(); }
         if root.busy: Rectangle {
@@ -248,18 +247,24 @@ export component Choice inherits Rectangle {
     }
 }
 
+// Turns what the player types next to a slider into a value and back. Filled in from Rust.
+export global Amount {
+    // kind: 0 percent, 1 memory in GB. A negative answer means it made no sense.
+    pure callback parse(string, int) -> float;
+    pure callback show(float, int) -> string;
+}
+
+// A slider with a box to type in. Drag, click, use the arrow keys (with Shift for bigger steps), or type.
 export component Range inherits Rectangle {
     in property <string> label;
     in property <float> low;
     in property <float> high;
     in property <float> step: 1;
-    in property <string> shown;
+    in property <int> kind;
     in-out property <float> value;
-    callback moved;
     callback released;
-    property <float> part: (clamp(value, low, high) - low) / (high - low);
-    width: 186px;
-    height: 22px;
+    width: 306px;
+    height: 36px;
     accessible-role: slider;
     accessible-label: root.label;
     accessible-value: root.value;
@@ -268,55 +273,121 @@ export component Range inherits Rectangle {
     accessible-value-step: root.step;
     accessible-action-increment => { root.go(root.value + root.step); root.released(); }
     accessible-action-decrement => { root.go(root.value - root.step); root.released(); }
-    function go(to: float) {
-        root.value = clamp(round(to / root.step) * root.step, root.low, root.high);
-        root.moved();
+    accessible-action-set-value(v) => { root.typed(v); }
+
+    // Where the finger is while dragging, so the knob never jumps from step to step.
+    property <float> finger;
+    property <float> part: touch.pressed ? finger : (clamp(value, low, high) - low) / (high - low);
+    function go(to: float) { root.value = clamp(round(to / root.step) * root.step, root.low, root.high); }
+    function follow(at: length) {
+        root.finger = clamp((at - 9px) / (touch.width - 18px), 0, 1);
+        root.go(root.low + (root.high - root.low) * root.finger);
     }
-    keys := FocusScope {
-        focus-on-click: false;
-        width: 116px;
-        x: 0px;
-        key-pressed(e) => {
-            if (e.text == Key.RightArrow || e.text == Key.UpArrow) { root.go(root.value + root.step); root.released(); return accept; }
-            if (e.text == Key.LeftArrow || e.text == Key.DownArrow) { root.go(root.value - root.step); root.released(); return accept; }
-            reject
+    function typed(what: string) {
+        if (Amount.parse(what, root.kind) >= 0) {
+            root.value = clamp(Amount.parse(what, root.kind), root.low, root.high);
+            root.released();
         }
+        box.text = Amount.show(root.value, root.kind);
     }
-    track := Rectangle {
+
+    keys := FocusScope {
         x: 0px;
-        width: 116px;
-        height: 4px;
-        border-radius: Look.r(2px);
-        background: #ffffff30;
-        Rectangle { x: 0px; width: parent.width * root.part; border-radius: parent.border-radius; background: #ffffff; }
-    }
-    Rectangle {
-        x: (track.width - self.width) * root.part;
-        width: touch.has-hover || touch.pressed || keys.has-focus ? 18px : 15px;
-        height: self.width;
-        border-radius: Look.r(self.width / 2);
-        background: keys.has-focus ? Look.accent : #ffffff;
-        animate width { duration: Look.t(200ms); easing: Ease.soft; }
+        width: 210px;
+        key-pressed(e) => {
+            if (e.text == Key.RightArrow || e.text == Key.UpArrow) {
+                root.go(root.value + root.step * (e.modifiers.shift ? 4 : 1));
+            } else if (e.text == Key.LeftArrow || e.text == Key.DownArrow) {
+                root.go(root.value - root.step * (e.modifiers.shift ? 4 : 1));
+            } else if (e.text == Key.Home) {
+                root.value = root.low;
+            } else if (e.text == Key.End) {
+                root.value = root.high;
+            } else {
+                return reject;
+            }
+            root.released();
+            accept
+        }
     }
     touch := TouchArea {
         x: 0px;
-        width: track.width;
+        width: 210px;
         mouse-cursor: pointer;
-        moved => { if (self.pressed) { root.go(root.low + (root.high - root.low) * clamp(self.mouse-x / self.width, 0, 1)); } }
+        moved => { if (self.pressed) { root.follow(self.mouse-x); } }
         pointer-event(e) => {
             if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
-                root.go(root.low + (root.high - root.low) * clamp(self.mouse-x / self.width, 0, 1));
+                keys.focus();
+                root.follow(self.mouse-x);
             }
             if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) { root.released(); }
         }
     }
-    Text {
-        x: parent.width - self.width;
-        width: 60px;
-        text: root.shown;
-        color: Look.dim;
-        horizontal-alignment: right;
+    Rectangle {
+        x: 9px;
+        width: touch.width - 18px;
+        height: 4px;
+        border-radius: Look.r(2px);
+        background: #ffffff30;
     }
+    Rectangle {
+        x: 9px;
+        width: knob.x + knob.width / 2 - 9px;
+        height: 4px;
+        border-radius: Look.r(2px);
+        background: #ffffff;
+    }
+    knob := Rectangle {
+        property <length> size: touch.pressed ? 20px : touch.has-hover || keys.has-focus ? 18px : 15px;
+        x: 9px + (touch.width - 18px) * root.part - self.width / 2;
+        width: size;
+        height: size;
+        border-radius: Look.r(self.width / 2);
+        background: keys.has-focus && !touch.pressed ? Look.accent : #ffffff;
+        drop-shadow-blur: 8px;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-color: #00000066;
+        // Follows the finger at once, and glides for everything else.
+        animate x { duration: Look.t(touch.pressed ? 0ms : 180ms); easing: Ease.soft; }
+        animate size { duration: Look.t(180ms); easing: Ease.soft; }
+        animate background { duration: Look.t(180ms); }
+    }
+    Rectangle {
+        x: parent.width - self.width;
+        width: 84px;
+        height: 34px;
+        border-radius: Look.r(8px);
+        background: Look.fill;
+        border-width: box.has-focus ? 2px : 1px;
+        border-color: box.has-focus ? Look.accent : over.has-hover ? #ffffff50 : Look.line;
+        animate border-color { duration: Look.t(160ms); }
+        over := TouchArea { mouse-cursor: MouseCursor.text; clicked => { box.focus(); } }
+        box := TextInput {
+            x: 6px;
+            width: parent.width - 12px;
+            height: parent.height;
+            single-line: true;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: Look.text;
+            selection-background-color: Look.accent;
+            selection-foreground-color: Look.ink;
+            accessible-role: text-input;
+            accessible-label: "Type " + root.label;
+            init => { self.text = Amount.show(root.value, root.kind); }
+            accepted => { root.typed(self.text); keys.focus(); }
+            changed has-focus => { if (self.has-focus) { self.select-all(); } else { root.typed(self.text); } }
+            key-pressed(e) => {
+                if (e.text == Key.Escape) {
+                    self.text = Amount.show(root.value, root.kind);
+                    keys.focus();
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+    changed value => { if (!box.has-focus) { box.text = Amount.show(root.value, root.kind); } }
 }
 
 export component Field inherits Rectangle {
@@ -406,15 +477,41 @@ export component Scroll inherits Rectangle {
 }
 
 // One line of a list or of the settings: text on the left, a control on the right.
+// A mod's picture, or a plain block until there is one.
+export component Badge inherits Rectangle {
+    in property <image> picture;
+    in property <bool> has-picture;
+    width: 38px;
+    height: self.width;
+    border-radius: Look.r(self.width / 4.2);
+    background: has-picture ? #ffffff00 : Look.fill2;
+    clip: true;
+    if !root.has-picture: Icon { shape: Icons.block; tint: Look.dim; width: root.width * 0.5; height: self.width; }
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.picture;
+        image-fit: contain;
+        opacity: root.has-picture ? 1 : 0;
+        animate opacity { duration: Look.t(260ms); }
+        accessible-role: none;
+    }
+}
+
 export component Row inherits Rectangle {
     in property <string> title;
     in property <string> note;
+    // Smaller, right after the title.
+    in property <string> tail;
+    in property <bool> badge;
+    in property <image> picture;
+    in property <bool> has-picture;
     in property <bool> last;
     in property <int> n;
     in property <bool> faded;
     property <bool> shown;
     init => { shown = true; }
-    height: 55px;
+    height: badge ? 60px : 55px;
     opacity: shown || !Look.motion ? 1 : 0;
     animate opacity { duration: Look.t(320ms); delay: Look.t(min(n, 12) * 28ms); }
     if !last: Rectangle { y: parent.height - 1px; height: 1px; background: Look.line; }
@@ -423,12 +520,21 @@ export component Row inherits Rectangle {
         animate y { duration: Look.t(460ms); delay: Look.t(min(root.n, 12) * 28ms); easing: Ease.soft; }
         height: parent.height;
         spacing: 16px;
+        if root.badge: VerticalLayout {
+            alignment: center;
+            opacity: root.faded ? 0.5 : 1;
+            Badge { picture: root.picture; has-picture: root.has-picture; }
+        }
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
             opacity: root.faded ? 0.5 : 1;
             animate opacity { duration: Look.t(200ms); }
-            Text { text: root.title; font-weight: 600; overflow: elide; }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: root.title; font-weight: 600; overflow: elide; horizontal-stretch: root.tail == "" ? 1 : 0; }
+                if root.tail != "": Text { text: root.tail; font-size: 12.5px; color: #ffffff80; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+            }
             if root.note != "": Text { text: root.note; font-size: 12.5px; color: Look.dim; overflow: elide; }
         }
         HorizontalLayout {
@@ -469,6 +575,17 @@ export component Dropdown inherits Press {
         y: root.height + 6px;
         width: max(root.width, root.list-width);
         height: min(root.options.length * 34px + 12px, 250px);
+        // Escape only closes the list, not the window behind it.
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(e) => {
+                if (e.text == Key.Escape) {
+                    menu.close();
+                    return accept;
+                }
+                reject
+            }
+        }
         Rectangle {
             background: #262b33;
             border-radius: Look.r(11px);

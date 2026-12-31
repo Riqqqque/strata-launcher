@@ -11,7 +11,14 @@ use std::{
     sync::mpsc,
 };
 
+thread_local!(static FRAMES: std::cell::RefCell<Vec<std::time::Instant>> = const { std::cell::RefCell::new(vec![]) });
+
 pub fn listen(ui: &App) {
+    let _ = ui.window().set_rendering_notifier(|state, _| {
+        if matches!(state, slint::RenderingState::AfterRendering) {
+            FRAMES.with_borrow_mut(|f| f.push(std::time::Instant::now()));
+        }
+    });
     let Some(port) = std::env::var("STRATA_DRIVE").ok().and_then(|p| p.parse::<u16>().ok()) else { return };
     let weak = ui.as_weak();
     std::thread::spawn(move || {
@@ -80,6 +87,15 @@ fn act(ui: &App, line: &str) -> Result<String, String> {
             let mut out = format!("P6\n{} {}\n255\n", p.width(), p.height()).into_bytes();
             out.extend(p.as_slice().iter().flat_map(|c| [c.r, c.g, c.b]));
             std::fs::write(rest, out).map_err(|e| e.to_string())?;
+        }
+        // How many frames were drawn since the last time this was asked, and the longest wait between two.
+        "frames" => {
+            let all = FRAMES.take();
+            let gaps: Vec<_> = all.windows(2).map(|w| w[1] - w[0]).collect();
+            let (sum, worst) =
+                (gaps.iter().sum::<std::time::Duration>(), gaps.iter().max().copied().unwrap_or_default());
+            let average = gaps.len() as f32 / sum.as_secs_f32().max(0.001);
+            return Ok(format!("{} frames, {average:.0} a second, longest wait {} ms", all.len(), worst.as_millis()));
         }
         "panic" => panic!("asked to by a test"),
         "quit" => {

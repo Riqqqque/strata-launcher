@@ -17,26 +17,59 @@ pub enum Loader {
     Fabric,
     NeoForge,
     Forge,
+    Quilt,
+    LegacyFabric,
+    Ornithe,
 }
 
 impl Loader {
-    pub const ALL: [Loader; 4] = [Loader::Fabric, Loader::NeoForge, Loader::Forge, Loader::Vanilla];
+    /// In the order they are offered.
+    pub const ALL: [Loader; 7] = [
+        Loader::Fabric,
+        Loader::NeoForge,
+        Loader::Forge,
+        Loader::Quilt,
+        Loader::LegacyFabric,
+        Loader::Ornithe,
+        Loader::Vanilla,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Loader::Vanilla => "No loader",
             Loader::Fabric => "Fabric",
             Loader::NeoForge => "NeoForge",
             Loader::Forge => "Forge",
+            Loader::Quilt => "Quilt",
+            Loader::LegacyFabric => "Legacy Fabric",
+            Loader::Ornithe => "Ornithe",
         }
     }
-    /// The name Modrinth uses, if the loader can run mods.
-    pub fn slug(self) -> Option<&'static str> {
+    /// One line for someone who has to choose.
+    pub fn about(self) -> &'static str {
         match self {
-            Loader::Vanilla => None,
-            Loader::Fabric => Some("fabric"),
-            Loader::NeoForge => Some("neoforge"),
-            Loader::Forge => Some("forge"),
+            Loader::Vanilla => "Plain Minecraft. It can't use mods.",
+            Loader::Fabric => "Light and quick to update. Most performance and PvP mods use it.",
+            Loader::NeoForge => "For big content mods on newer versions.",
+            Loader::Forge => "The classic one, with the most mods for older versions.",
+            Loader::Quilt => "Based on Fabric. Runs most Fabric mods and its own.",
+            Loader::LegacyFabric => "Fabric for old versions. Needs mods made for Legacy Fabric.",
+            Loader::Ornithe => "Another Fabric for old versions. Needs mods made for Ornithe.",
         }
+    }
+    /// The names Modrinth uses for mods this loader can run. Empty without a loader.
+    pub fn slugs(self) -> &'static [&'static str] {
+        match self {
+            Loader::Vanilla => &[],
+            Loader::Fabric => &["fabric"],
+            Loader::NeoForge => &["neoforge"],
+            Loader::Forge => &["forge"],
+            Loader::Quilt => &["quilt", "fabric"],
+            Loader::LegacyFabric => &["legacy-fabric"],
+            Loader::Ornithe => &["ornithe"],
+        }
+    }
+    pub fn moddable(self) -> bool {
+        self != Loader::Vanilla
     }
 }
 
@@ -74,8 +107,24 @@ pub struct Tracked {
     pub sha1: String,
 }
 
-/// Speed mods offered for new instances. Ones without a matching version are skipped.
+/// Every mod Strata may add by itself: its Modrinth name, its own name and what it does.
+pub const STARTERS: [(&str, &str, &str); 9] = [
+    ("fabric-api", "Fabric API", "Many Fabric mods need it"),
+    ("sodium", "Sodium", "Much faster world rendering"),
+    ("lithium", "Lithium", "Faster game logic and mobs"),
+    ("ferrite-core", "FerriteCore", "Uses less memory"),
+    ("immediatelyfast", "ImmediatelyFast", "Faster menus, text and items"),
+    ("entityculling", "Entity Culling", "Skips mobs and chests you can't see"),
+    ("modmenu", "Mod Menu", "A list of your mods inside the game"),
+    ("iris", "Iris", "Shader packs"),
+    ("skyblocker-liap", "Skyblocker", "Tools for Hypixel SkyBlock"),
+];
+/// The ones offered for a new instance, where a version of them fits.
 pub const SPEED: [&str; 6] = ["fabric-api", "sodium", "lithium", "ferrite-core", "immediatelyfast", "entityculling"];
+
+pub fn starter(slug: &str) -> (&str, &str) {
+    STARTERS.iter().find(|s| s.0 == slug).map_or((slug, ""), |s| (s.1, s.2))
+}
 
 pub struct Preset {
     pub id: &'static str,
@@ -554,5 +603,11 @@ pub mod tests {
         let i = s.update("preset-pvp", |i| i.starter.push(all[0].clone())).unwrap();
         assert!(!s.pending("preset-pvp", &i).contains(&all[0]));
         fs::remove_dir_all(&s.home).unwrap();
+    }
+    #[test]
+    fn every_starter_mod_is_explained() {
+        for slug in SPEED.iter().chain(PRESETS.iter().flat_map(|p| p.mods)) {
+            assert!(!starter(slug).1.is_empty(), "{slug}");
+        }
     }
 }

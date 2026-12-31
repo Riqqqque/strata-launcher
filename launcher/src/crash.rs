@@ -149,16 +149,21 @@ pub fn examine(store: &Store, id: &str, end: &Ended) -> Option<Finding> {
         return say("The game ran out of memory.", advice, Fix::MoreMemory);
     }
     // Fabric lists every problem on its own line.
-    if let Some(list) =
-        all.iter().find_map(|t| after(t, "ncompatible mods found!").or(after(t, "mods are incompatible")))
+    let quilt = after(&crash, "Quilt Loader: Failed to load").and_then(|t| t.split("-- Plugin State").next());
+    if let Some(list) = quilt
+        .or_else(|| all.iter().find_map(|t| after(t, "ncompatible mods found!").or(after(t, "mods are incompatible"))))
     {
         let lines = list.lines().map(|l| l.trim().trim_start_matches("- ").trim());
         let telling = |l: &&str| {
-            l.starts_with("Mod '") && ["requires", "incompatible", "breaks", "conflicts"].iter().any(|w| l.contains(w))
+            (quilt.is_some() || l.starts_with("Mod '"))
+                && ["requires", "incompatible", "breaks", "conflicts"].iter().any(|w| l.contains(w))
         };
         let problems: Vec<_> = lines.take(60).filter(telling).collect();
         let first = problems.first().copied().unwrap_or("Some mods don't fit together.");
-        let name = after(first, "Mod '").and_then(|r| r.split('\'').next()).unwrap_or("");
+        // Fabric writes `Mod 'Name' (id) 1.0 requires`, Quilt writes `Name requires`.
+        let words = [" requires ", " breaks ", " is incompatible ", " conflicts "];
+        let plain = words.iter().find_map(|w| first.split_once(w)).map_or("", |(name, _)| name);
+        let name = after(first, "Mod '").and_then(|r| r.split('\'').next()).unwrap_or(plain);
         let mut what = short(first, 220);
         if problems.len() > 1 {
             let _ = write!(what, " There are {} problems like this in total.", problems.len());
@@ -398,6 +403,18 @@ mod tests {
         mods::toggle(&c.store, &c.id, "beta.jar", true).unwrap();
         c.put("logs/latest.log", "Incompatible mods found!\n\t - Mod 'Alpha Mod' (alpha) 1 is incompatible with any version of mod 'Beta Mod' (beta)!\n");
         assert_eq!(c.off().unwrap(), "Alpha Mod");
+        c.put("crash-reports/q.txt", "---- Quilt Loader: Failed to load ----\n-- Error 1 --\n\nAlpha Mod requires any version of fabric-api, which is missing!\n\nAlpha Mod is loaded from <mods>/alpha.jar\n\n-- Plugin State --\nx requires y\n");
+        let f = c.end(1).unwrap();
+        assert_eq!(
+            (f.what.as_str(), &f.fix),
+            ("Alpha Mod requires any version of fabric-api, which is missing!", &Fix::FindMod("fabric-api".into()))
+        );
+        c.put(
+            "crash-reports/q.txt",
+            "---- Quilt Loader: Failed to load ----\n-- Error 1 --\n\nBeta Mod breaks all versions of alpha!\n",
+        );
+        assert_eq!(c.off().unwrap(), "Beta Mod");
+        fs::remove_file(c.store.game_dir(&c.id).join("crash-reports/q.txt")).unwrap();
         c.put("logs/latest.log", "Missing or unsupported mandatory dependencies:\n\tMod ID: 'geckolib', Requested by: 'beta', Expected range: '[4,)'\n");
         assert!(c.end(1).unwrap().what.starts_with("Beta Mod needs geckolib"));
         c.put("logs/latest.log", "Mixin apply for mod beta failed beta.mixins.json:X from mod beta -> net.minecraft\n");
