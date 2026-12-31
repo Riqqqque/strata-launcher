@@ -21,12 +21,14 @@ export struct LogLine { text: string, level: int }
 export struct FoundRow { project: string, name: string, text: string, state: int }
 
 global Art {
+    // The four presets first, then the scenes for the player's own instances.
     out property <[image]> all: [
+        @image-url("../assets/pvp.jpg"), @image-url("../assets/skyblock.jpg"), @image-url("../assets/bedwars.jpg"), @image-url("../assets/survival.jpg"),
         @image-url("../assets/dawn.jpg"), @image-url("../assets/cherry.jpg"), @image-url("../assets/island.jpg"),
         @image-url("../assets/autumn.jpg"), @image-url("../assets/valley.jpg"), @image-url("../assets/frost.jpg"),
     ];
     // Where the interesting part of each picture is, from left to right.
-    out property <[float]> focus: [0.24, 0.66, 0.5, 0.8, 0.6, 0.5];
+    out property <[float]> focus: [0.44, 0.37, 0.46, 0.4, 0.24, 0.66, 0.5, 0.8, 0.6, 0.5];
 }
 
 // Fades and rises when it becomes the current page.

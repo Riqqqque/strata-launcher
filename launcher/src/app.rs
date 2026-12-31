@@ -67,7 +67,7 @@ fn tag(version: &str, loader: Loader) -> String {
 }
 /// Each own instance keeps one scene.
 fn art(id: &str) -> i32 {
-    (id.bytes().map(u32::from).sum::<u32>() % 6) as i32
+    4 + (id.bytes().map(u32::from).sum::<u32>() % 6) as i32
 }
 fn names(all: &[Recent]) -> String {
     let quoted: Vec<_> = all.iter().map(|r| r.name.as_str()).collect();
