@@ -995,6 +995,43 @@ impl Launcher {
             }
         });
     }
+    /// Moves something of the open instance to the Recycle Bin. Windows can take a while for that.
+    fn throw_away(self: &Shared, f: impl FnOnce(&Shared, &str) -> Res<()> + Send + 'static) {
+        let (me, id) = (self.clone(), self.editing.lock().unwrap().clone());
+        thread::spawn(move || {
+            me.check(f(&me, &id));
+            me.list_mods();
+            me.list_packs();
+        });
+    }
+    fn delete(self: &Shared, id: &str) {
+        if game::is_running(&self.store, id) {
+            return self.tell("Close the game first.", true, Action::None);
+        }
+        let name = self.store.get(id).map(|i| i.name).unwrap_or_default();
+        self.tell(format!("Moving {name} to the Recycle Bin."), false, Action::None);
+        let (me, id) = (self.clone(), id.to_string());
+        thread::spawn(move || {
+            if me.check(me.store.remove(&id)).is_none() {
+                return;
+            }
+            me.tell(format!("{name} is in the Recycle Bin."), false, Action::None);
+            me.refresh(false);
+            let preset = PRESETS.iter().any(|p| p.id == id);
+            if *me.editing.lock().unwrap() != id {
+                return;
+            }
+            if preset {
+                me.edit(&id, None);
+            } else {
+                me.on_ui(|ui| {
+                    if matches!(ui.get_page(), 2 | 4 | 6) {
+                        ui.invoke_show(ui.get_base());
+                    }
+                });
+            }
+        });
+    }
     fn ask_delete(&self, id: &str) {
         let Some(ui) = self.ui.upgrade() else { return };
         let name = self.store.get(id).map(|i| i.name).unwrap_or_default();
@@ -1097,13 +1134,10 @@ pub fn connect(ui: &App, me: &Shared) {
         me.edited(|id| mods::toggle(&me.store, id, &file, on));
         me.list_mods()
     });
-    on!(on_remove_mod, |me, file| {
-        me.edited(|id| {
-            let jar = mods::jars(&me.store, id).into_iter().find(|j| j.file == file.as_str());
-            mods::remove(&me.store, id, &jar.unwrap_or(Jar { file: file.to_string(), on: true }))
-        });
-        me.list_mods()
-    });
+    on!(on_remove_mod, |me, file| me.throw_away(move |me, id| {
+        let jar = mods::jars(&me.store, id).into_iter().find(|j| j.file == file.as_str());
+        mods::remove(&me.store, id, &jar.unwrap_or(Jar { file: file.to_string(), on: true }))
+    }));
     on!(on_skip_starter, |me, slug| {
         me.edited(|id| me.store.update(id, |i| i.starter.push(slug.to_string())));
         me.list_mods()
@@ -1122,10 +1156,9 @@ pub fn connect(ui: &App, me: &Shared) {
         me.clear_found(&ui);
         me.find(None, false)
     });
-    on!(on_remove_pack, |me, kind, file| {
-        me.edited(|id| mods::remove_pack(&me.store, id, Kind::ALL[kind.clamp(1, 2) as usize], &file));
-        me.list_packs()
-    });
+    on!(on_remove_pack, |me, kind, file| me.throw_away(move |me, id| {
+        mods::remove_pack(&me.store, id, Kind::ALL[kind.clamp(1, 2) as usize], &file)
+    }));
     on!(on_get_curse_key, |me| me.check(win::browse(curse::APPLY)));
     on!(on_set_curse_key, |me, key| {
         let me = me.clone();
@@ -1165,16 +1198,7 @@ pub fn connect(ui: &App, me: &Shared) {
         ui.set_asking(false);
         let doomed = me.doomed.lock().unwrap().take();
         if let (true, Some(id)) = (yes, doomed) {
-            if game::is_running(&me.store, &id) {
-                me.tell("Close the game first.", true, Action::None);
-            } else if me.check(me.store.remove(&id)).is_some() {
-                me.refresh(false);
-                if PRESETS.iter().any(|p| p.id == id) {
-                    me.edit(&id, None);
-                } else if ui.get_page() == 4 {
-                    ui.invoke_show(ui.get_base());
-                }
-            }
+            me.delete(&id);
         }
     });
 
