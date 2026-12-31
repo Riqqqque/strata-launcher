@@ -1,7 +1,7 @@
 import { Look, Ease, Icons, Icon, Press, Button, IconButton, Go, Switch, Choice, Range, Amount, Field, Scroll, Row, Badge, Dropdown, Rise, Art, Page, Heading, Dialog, Label, Picture } from "parts.slint";
-import { Shelf, Menu, Home, Extra, Tile, Crumb, MenuItem, FileRow, Shot, ShelfView, Held, MenuView, HomeArt, HomeView, NameDialog, ArtDialog, ImportDialog, ExportView } from "shelf.slint";
+import { Shelf, Menu, Home, Extra, Tile, Crumb, MenuItem, FileRow, Shot, ShelfView, Held, MenuView, HomeArt, HomeView, NameDialog, ArtDialog, ImportDialog, ExportView, Answers, Welcome, WelcomeDialog } from "shelf.slint";
 import { Stats, Sheet, Fact, Day, Most, SheetView, MostPlayed } from "stats.slint";
-export { Look, Amount, Icons, Stats, Sheet, Fact, Day, Most, Shelf, Menu, Home, Extra, Tile, Crumb, MenuItem, FileRow, Shot }
+export { Look, Amount, Icons, Welcome, Stats, Sheet, Fact, Day, Most, Shelf, Menu, Home, Extra, Tile, Crumb, MenuItem, FileRow, Shot }
 
 // One of the presets.
 export struct World {
@@ -15,7 +15,7 @@ export struct World {
     running: bool,
 }
 // waiting: comes with the next start, and `file` is its Modrinth name
-export struct ModRow { file: string, name: string, tail: string, note: string, on: bool, waiting: bool, icon: image, has-icon: bool }
+export struct ModRow { file: string, name: string, tail: string, note: string, on: bool, waiting: bool, icon: image, has-icon: bool, update: bool }
 export struct StarterRow { name: string, text: string, icon: image, has-icon: bool }
 export struct PackRow { file: string, name: string, note: string, kind: int, icon: image, has-icon: bool }
 // level: 0 normal, 1 warning, 2 error
@@ -212,7 +212,7 @@ export component App inherits Window {
     preferred-width: 1100px;
     preferred-height: 640px;
     min-width: 900px;
-    min-height: 560px;
+    min-height: 620px;
 
     // 0 Presets, 1 Instances, 2 finding mods or packs, 3 Settings, 4 one instance, 5 Home, 6 exporting
     in-out property <int> page: 5;
@@ -319,6 +319,12 @@ export component App inherits Window {
     callback check-files;
     callback copy;
     callback restore-mods;
+    in property <int> edit-updates;
+    in property <bool> edit-checking;
+    callback check-updates;
+    callback update-mods(string);
+    callback choose-setup(length, length);
+    callback reset-settings;
     callback ask-delete;
     callback answered(bool);
     callback fix-crash;
@@ -332,6 +338,8 @@ export component App inherits Window {
     callback more;
     callback install(string);
     callback start-create;
+    // 0 Modrinth, 1 CurseForge
+    callback find-modpack(int);
     callback version-picked;
     callback loader-picked;
     callback create(string);
@@ -399,6 +407,7 @@ export component App inherits Window {
                 else if (root.page == 2 || root.page == 4) { root.show(root.base); }
                 return accept;
             }
+            if (Welcome.on) { return reject; }
             if (Menu.on) {
                 if (e.text == Key.DownArrow) { Menu.at = mod(Menu.at + 1, Menu.items.length); return accept; }
                 if (e.text == Key.UpArrow) { Menu.at = Menu.at <= 0 ? Menu.items.length - 1 : Menu.at - 1; return accept; }
@@ -681,12 +690,23 @@ export component App inherits Window {
                 width: parent.width - 14px;
                 height: 40px;
                 spacing: 8px;
-                Text { text: root.edit-mods-note; color: Look.dim; vertical-alignment: center; }
+                Text { text: root.edit-mods-note; color: Look.dim; vertical-alignment: center; overflow: elide; }
                 Rectangle { horizontal-stretch: 1; }
                 VerticalLayout {
                     alignment: center;
                     HorizontalLayout {
                         spacing: 8px;
+                        if root.edit-updates > 0: Go {
+                            size: 37px;
+                            text: root.edit-updates == 1 ? "Update 1" : "Update all " + root.edit-updates;
+                            enabled: !root.edit-running && root.busy-id == "";
+                            clicked => { root.update-mods(""); }
+                        }
+                        if root.edit-updates == 0 && root.edit-mods.length > 0: Button {
+                            text: root.edit-checking ? "Checking" : "Check for updates";
+                            enabled: !root.edit-checking;
+                            clicked => { root.check-updates(); }
+                        }
                         Button { text: "Mods folder"; clicked => { root.open-mods-folder(root.edit-id); } }
                         Button { text: "Add mods"; icon: Icons.plus; enabled: root.edit-moddable; clicked => { root.add-mods(); } }
                     }
@@ -717,6 +737,10 @@ export component App inherits Window {
                                 Text { text: "Not added yet"; color: Look.accent; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
                             }
                         }
+                    }
+                    if m.update: VerticalLayout {
+                        alignment: center;
+                        Button { height: 32px; text: "Update"; label: "Update " + m.name; enabled: !root.edit-running && root.busy-id == ""; clicked => { root.update-mods(m.file); } }
                     }
                     IconButton {
                         size: 32px;
@@ -884,6 +908,18 @@ export component App inherits Window {
                 title: "Make a copy";
                 note: root.edit-preset ? "Turns this preset into your own instance" : "Includes worlds, mods and settings";
                 Button { text: "Copy"; enabled: !root.edit-running && root.busy-id == ""; clicked => { root.copy(); } }
+            }
+            Row {
+                n: 5;
+                title: "Go back to earlier mods";
+                note: "Strata remembers the mods from your last good runs";
+                Button { text: "Choose"; enabled: !root.edit-running && root.busy-id == ""; clicked => { root.choose-setup(self.absolute-position.x + self.width - 230px, self.absolute-position.y + self.height + 6px); } }
+            }
+            if root.edit-preset: Row {
+                n: 6;
+                title: "Reset settings";
+                note: "Puts the preset's own settings back. Mods and worlds stay.";
+                Button { text: "Reset"; enabled: !root.edit-running && root.busy-id == ""; clicked => { root.reset-settings(); } }
             }
             if root.edit-preset: Row {
                 n: 6;
@@ -1165,93 +1201,114 @@ export component App inherits Window {
     }
 
     // New instance
-    Dialog {
+    make := Dialog {
         on: root.creating;
+        tabs: ["Make your own", "Modpack"];
         title: "New instance";
         wide: 480px;
         dismissed => { root.creating = false; }
-        changed on => { if (self.on) { name.text = ""; name.take-focus(); } }
-        Label { text: "Name"; }
-        name := Field { hint: "My instance"; label: "Name"; limit: 40; accepted => { root.create(self.text); } }
-        HorizontalLayout {
-            spacing: 10px;
-            VerticalLayout {
-                width: 215px;
-                Label { text: "Minecraft version"; }
-                Dropdown {
-                    label: "Minecraft version";
-                    options: root.versions;
-                    current: root.new-version;
-                    empty: "Loading";
-                    height: 40px;
-                    picked(i) => { root.new-version = i; root.version-picked(); }
-                }
-            }
-            VerticalLayout {
-                width: 215px;
-                Label { text: "Mod loader"; }
-                Dropdown {
-                    label: "Mod loader";
-                    options: root.new-loaders;
-                    current: root.new-loader;
-                    empty: "Loading";
-                    height: 40px;
-                    picked(i) => { root.new-loader = i; root.loader-picked(); }
-                }
-            }
-        }
-        VerticalLayout {
-            padding-top: 7px;
-            Text { text: root.new-loader-about; color: Look.dim; font-size: 12.5px; }
-        }
-        Label { text: "Start with"; }
-        Choice {
-            cell: 217px;
-            options: ["Performance mods", "Nothing"];
-            able: [root.new-checking || root.new-mods.length > 0, true];
-            current: root.new-checking || root.new-mods.length > 0 ? root.new-start : 1;
-            picked(i) => { root.new-start = i; }
-        }
-        starters := Rectangle {
-            property <bool> listed: root.new-start == 0 && root.new-mods.length > 0 && !root.new-checking;
-            height: listed ? root.new-mods.length * 24px + 34px : 30px;
-            clip: true;
-            animate height { duration: Look.t(320ms); easing: Ease.soft; }
-            if starters.listed: VerticalLayout {
-                y: 10px;
-                height: self.preferred-height;
-                for m in root.new-mods: HorizontalLayout {
-                    height: 24px;
-                    spacing: 9px;
-                    VerticalLayout {
-                        alignment: center;
-                        Badge { width: 18px; picture: m.icon; has-picture: m.has-icon; }
+        changed on => { if (self.on) { self.tab = 0; name.text = ""; name.take-focus(); } }
+        own := VerticalLayout {
+            visible: make.tab == 0;
+            height: make.tab == 0 ? self.preferred-height : 0px;
+            Label { text: "Name"; }
+            name := Field { hint: "My instance"; label: "Name"; limit: 40; accepted => { root.create(self.text); } }
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    width: 215px;
+                    Label { text: "Minecraft version"; }
+                    Dropdown {
+                        label: "Minecraft version";
+                        options: root.versions;
+                        current: root.new-version;
+                        empty: "Loading";
+                        height: 40px;
+                        picked(i) => { root.new-version = i; root.version-picked(); }
                     }
-                    Text { width: 118px; text: m.name; font-weight: 600; vertical-alignment: center; }
-                    Text { text: m.text; color: Look.dim; vertical-alignment: center; }
                 }
-                Text { height: 22px; text: "These come from Modrinth. Turn off or remove any of them later."; color: Look.dim; font-size: 12.5px; vertical-alignment: bottom; }
+                VerticalLayout {
+                    width: 215px;
+                    Label { text: "Mod loader"; }
+                    Dropdown {
+                        label: "Mod loader";
+                        options: root.new-loaders;
+                        current: root.new-loader;
+                        empty: "Loading";
+                        height: 40px;
+                        picked(i) => { root.new-loader = i; root.loader-picked(); }
+                    }
+                }
             }
-            if !starters.listed: Text {
-                x: 0px;
-                y: 10px;
-                color: Look.dim;
-                font-size: 12.5px;
-                text: root.new-checking ? "Looking up which ones fit"
-                    : root.new-mods.length == 0 ? "There are no performance mods for this version and loader."
-                    : "No mods. Add your own afterwards.";
+            VerticalLayout {
+                padding-top: 7px;
+                Text { text: root.new-loader-about; color: Look.dim; font-size: 12.5px; }
+            }
+            Label { text: "Start with"; }
+            Choice {
+                cell: 217px;
+                options: ["Performance mods", "Nothing"];
+                able: [root.new-checking || root.new-mods.length > 0, true];
+                current: root.new-checking || root.new-mods.length > 0 ? root.new-start : 1;
+                picked(i) => { root.new-start = i; }
+            }
+            starters := Rectangle {
+                property <bool> listed: root.new-start == 0 && root.new-mods.length > 0 && !root.new-checking;
+                height: listed ? root.new-mods.length * 24px + 34px : 30px;
+                clip: true;
+                animate height { duration: Look.t(320ms); easing: Ease.soft; }
+                if starters.listed: VerticalLayout {
+                    y: 10px;
+                    height: self.preferred-height;
+                    for m in root.new-mods: HorizontalLayout {
+                        height: 24px;
+                        spacing: 9px;
+                        VerticalLayout {
+                            alignment: center;
+                            Badge { width: 18px; picture: m.icon; has-picture: m.has-icon; }
+                        }
+                        Text { width: 118px; text: m.name; font-weight: 600; vertical-alignment: center; }
+                        Text { text: m.text; color: Look.dim; vertical-alignment: center; }
+                    }
+                    Text { height: 22px; text: "These come from Modrinth. Turn off or remove any of them later."; color: Look.dim; font-size: 12.5px; vertical-alignment: bottom; }
+                }
+                if !starters.listed: Text {
+                    x: 0px;
+                    y: 10px;
+                    color: Look.dim;
+                    font-size: 12.5px;
+                    text: root.new-checking ? "Looking up which ones fit"
+                        : root.new-mods.length == 0 ? "There are no performance mods for this version and loader."
+                        : "No mods. Add your own afterwards.";
+                }
+            }
+            if root.new-problem != "": VerticalLayout {
+                padding-top: 14px;
+                Text { text: root.new-problem; wrap: word-wrap; color: #ff9d92; font-weight: 600; }
+            }
+            HorizontalLayout {
+                padding-top: 20px;
+                spacing: 8px;
+                alignment: end;
+                VerticalLayout { alignment: center; Button { text: "Cancel"; height: 40px; clicked => { root.creating = false; } } }
+                Go { size: 40px; text: "Create"; clicked => { root.create(name.text); } }
             }
         }
-        if root.new-problem != "": VerticalLayout {
-            padding-top: 14px;
-            Text { text: root.new-problem; wrap: word-wrap; color: #ff9d92; font-weight: 600; }
+        if make.tab == 1: Answers {
+            all: [
+                { text: "Modrinth", note: "Search its modpacks", value: 0 },
+                { text: "CurseForge", note: root.curse-ready ? "Search its modpacks" : "Needs a key first, under Settings, Mods", value: 1 },
+                { text: "A file", note: "You can also drop one on the window at any time", value: 2 },
+            ];
+            picked(v) => {
+                root.creating = false;
+                if (v == 2) { Home.import(); } else { root.find-modpack(v); }
+            }
         }
-        HorizontalLayout {
+        if make.tab == 1: HorizontalLayout {
             padding-top: 20px;
-            spacing: 8px;
             alignment: end;
-            VerticalLayout { alignment: center; Button { text: "Cancel"; height: 40px; clicked => { root.creating = false; } } }
-            Go { size: 40px; text: "Create"; clicked => { root.create(name.text); } }
+            Button { text: "Cancel"; height: 40px; clicked => { root.creating = false; } }
         }
     }
 
@@ -1302,6 +1359,7 @@ export component App inherits Window {
     NameDialog { }
     ArtDialog { }
     ImportDialog { }
+    WelcomeDialog { }
     MenuView { }
     Held { }
 

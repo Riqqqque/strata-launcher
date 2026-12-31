@@ -701,6 +701,9 @@ export component Dialog inherits Rectangle {
     in property <bool> on;
     in property <length> wide: 410px;
     in property <string> title;
+    // Beside the title, when there is more than one way to go.
+    in property <[string]> tabs;
+    in-out property <int> tab;
     callback dismissed;
     visible: self.opacity > 0;
     opacity: on ? 1 : 0;
@@ -720,7 +723,11 @@ export component Dialog inherits Rectangle {
         TouchArea { }
         inner := VerticalLayout {
             padding: 20px;
-            Heading { text: root.title; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 12px;
+                Heading { text: root.title; wrap: word-wrap; horizontal-stretch: 1; }
+                if root.tabs.length > 0: Choice { options: root.tabs; current: root.tab; picked(i) => { root.tab = i; } }
+            }
             @children
         }
     }

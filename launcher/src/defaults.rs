@@ -42,6 +42,17 @@ pub fn write(store: &Store, id: &str, inst: &Instance) -> Res<()> {
     store.update(id, |i| i.prepared = NOW).map(|_| ())
 }
 
+/// Moves a preset's settings to the Recycle Bin, so the next start writes ours again. Worlds and mods stay.
+pub fn reset(store: &Store, id: &str) -> Res<()> {
+    for name in ["config", "OneConfig", "options.txt"] {
+        let path = store.game_dir(id).join(name);
+        if path.exists() {
+            crate::win::recycle(&path)?;
+        }
+    }
+    store.update(id, |i| i.prepared = 0).map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

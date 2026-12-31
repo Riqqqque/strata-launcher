@@ -7,7 +7,7 @@ use crate::{
     log,
     mods::{self, Jar, Kind},
     net::{CANCELLED, Report, Task},
-    stats,
+    setups, stats,
     store::{self, Loader, Next, PRESETS, Recent, Res, SPEED, Settings, Store, next_to_play},
     win,
 };
@@ -34,6 +34,8 @@ enum Action {
     LauncherLog,
     Undo,
     ShowFile(PathBuf),
+    /// Offers the earlier mods of an instance again.
+    GoBack(String),
     /// CurseForge projects to open in the browser.
     Pages(Vec<u64>),
 }
@@ -65,6 +67,8 @@ pub struct Launcher {
     shown: Mutex<(String, u64, bool)>,
     shelf: Mutex<shelf::Shown>,
     packing: Mutex<shelf::Packing>,
+    /// What could be updated, and in which instance.
+    updates: Mutex<(String, Vec<mods::Update>)>,
 }
 
 type Shared = Arc<Launcher>;
@@ -93,6 +97,7 @@ impl Launcher {
         Arc::new(Self {
             shelf: Mutex::new(shelf::Shown::new(&store)),
             packing: Mutex::default(),
+            updates: Mutex::default(),
             store,
             ui: ui.as_weak(),
             work: Mutex::default(),
@@ -129,6 +134,7 @@ impl Launcher {
             Action::LauncherLog => "Open log",
             Action::Undo => "Undo",
             Action::ShowFile(_) => "Show",
+            Action::GoBack(_) => "Go back",
             Action::Pages(p) if p.len() == 1 => "Open page",
             Action::Pages(_) => "Open pages",
         };
@@ -302,6 +308,10 @@ impl Launcher {
             projects.push(slug.clone());
             Line { row: Shown { file: slug, name, tail, note, on: true, waiting: true }, icon }
         }));
+        let news: Vec<String> = match &*self.updates.lock().unwrap() {
+            (of, all) if of == id => all.iter().map(|u| u.old.file.clone()).collect(),
+            _ => vec![],
+        };
         let note = match (here, waiting) {
             _ if !inst.loader.moddable() => "Mods need a loader, and this instance has none.".into(),
             (0, 0) => "No mods yet.".into(),
@@ -317,6 +327,7 @@ impl Launcher {
             let rows: Vec<ModRow> = rows
                 .into_iter()
                 .map(|Line { row: r, icon }| ModRow {
+                    update: news.contains(&r.file),
                     file: r.file.into(),
                     name: r.name.into(),
                     tail: r.tail.into(),
@@ -338,6 +349,7 @@ impl Launcher {
                 ui.set_edit_mods(model(rows));
             }
             ui.set_edit_mods_note(note.into());
+            ui.set_edit_updates(news.len() as i32);
         });
         Some(projects)
     }
@@ -483,6 +495,17 @@ impl Launcher {
         let end = Ended { code: status.code().unwrap_or(-1), pid: child.id(), since, opened: seen };
         let finding = crash::examine(&self.store, id, &end);
         self.check(stats::end(&self.store, id, store::now(), finding.is_some()));
+        // Something that ran this long without trouble is worth coming back to.
+        if finding.is_none() && seen && began.elapsed() > Duration::from_secs(40) {
+            self.check(setups::save(&self.store, id, true));
+        }
+        let finding = finding.map(|f| match f.fix {
+            Fix::None if setups::to_go_back(&self.store, id).is_some() => {
+                let advice = "The mods have changed since it last worked. You can go back to those.".into();
+                Finding { fix: Fix::GoBack, advice, ..f }
+            }
+            _ => f,
+        });
         if left == 0 && self.store.settings().show_after || finding.is_some() {
             self.on_ui(|ui| reveal(&ui));
         }
@@ -502,6 +525,7 @@ impl Launcher {
             Fix::CheckFiles => "Check every file".into(),
             Fix::TurnOn { name, .. } => format!("Turn on {}", name.chars().take(24).collect::<String>()),
             Fix::FindMod(_) => "Find it".into(),
+            Fix::GoBack => "Use earlier mods".into(),
         };
         let (what, advice) = (f.what.clone(), f.advice.clone());
         *self.crash.lock().unwrap() = Some((id.into(), f));
@@ -532,6 +556,7 @@ impl Launcher {
                 }
             }
             Fix::CheckFiles => self.play(&id, true),
+            Fix::GoBack => self.go_back(&id, setups::to_go_back(&self.store, &id)),
             Fix::FindMod(name) => {
                 self.edit(&id, None);
                 *self.query.lock().unwrap() = name.clone();
@@ -624,11 +649,11 @@ impl Launcher {
     // Finding mods
 
     /// Opens the page for finding something: 0 mods, 1 resource packs, 2 shaders, 3 modpacks.
-    fn start_find(self: &Shared, kind: i32) {
+    fn start_find(self: &Shared, kind: i32, platform: Option<i32>) {
         self.query.lock().unwrap().clear();
         let Some(ui) = self.ui.upgrade() else { return };
         ui.set_find_kind(kind);
-        ui.set_platform(self.store.settings().platform.min(1).into());
+        ui.set_platform(platform.unwrap_or_else(|| self.store.settings().platform.min(1).into()));
         ui.set_find_text("".into());
         self.clear_found(&ui);
         ui.invoke_show(2)
@@ -995,6 +1020,79 @@ impl Launcher {
             }
         });
     }
+    fn check_updates(self: &Shared) {
+        let (me, id) = (self.clone(), self.editing.lock().unwrap().clone());
+        self.on_ui(|ui| ui.set_edit_checking(true));
+        thread::spawn(move || {
+            let found = mods::updates(&me.store, &id);
+            me.on_ui(|ui| ui.set_edit_checking(false));
+            let Some(found) = me.check(found) else { return };
+            if found.is_empty() {
+                me.tell("Everything is up to date.", false, Action::None);
+            }
+            *me.updates.lock().unwrap() = (id.clone(), found);
+            me.draw_mods(&id);
+        });
+    }
+    /// Updates one mod by its file, or everything there is an update for.
+    fn update_mods(self: &Shared, file: &str) {
+        let id = self.editing.lock().unwrap().clone();
+        let mut wanted = self.updates.lock().unwrap().clone();
+        wanted.1.retain(|u| file.is_empty() || u.old.file == file);
+        if wanted.0 != id || wanted.1.is_empty() || self.is_busy() {
+            return;
+        }
+        let stop = self.claim(&id, "Getting updates");
+        let me = self.clone();
+        thread::spawn(move || {
+            let task = Task { stop, deep: false, report: me.progress() };
+            let result = match game::is_running(&me.store, &id) {
+                true => Err("Close the game first.".into()),
+                false => {
+                    let _turn = me.work.lock().unwrap();
+                    mods::update(&me.store, &task, &id, &wanted.1)
+                }
+            };
+            me.idle();
+            // What is updated by now isn't offered again.
+            let now = me.store.get(&id).map(|i| i.mods).unwrap_or_default();
+            me.updates.lock().unwrap().1.retain(|u| now.get(&u.project).is_some_and(|t| t.sha1 != u.pick.sha1));
+            match result {
+                Ok(()) => {
+                    let n = wanted.1.len();
+                    let text = format!("Updated {n} {}.", if n == 1 { "mod" } else { "mods" });
+                    me.tell(text, false, Action::GoBack(id.clone()));
+                }
+                Err(e) if e == CANCELLED => {}
+                Err(e) => me.tell(e, true, Action::None),
+            }
+            me.refresh(false);
+            me.list_mods();
+            me.list_packs();
+        });
+    }
+    fn go_back(self: &Shared, id: &str, setup: Option<setups::Setup>) {
+        let Some(setup) = setup else {
+            return self.tell("There are no earlier mods to go back to yet.", false, Action::None);
+        };
+        if game::is_running(&self.store, id) {
+            return self.tell("Close the game first.", true, Action::None);
+        }
+        let (me, id) = (self.clone(), id.to_string());
+        thread::spawn(move || {
+            let done = {
+                let _turn = me.work.lock().unwrap();
+                setups::restore(&me.store, &id, &setup)
+            };
+            if me.check(done).is_some() {
+                me.updates.lock().unwrap().1.clear();
+                me.tell("The earlier mods are back.", false, Action::Play(id));
+            }
+            me.refresh(false);
+            me.list_mods();
+        });
+    }
+
     /// Moves something of the open instance to the Recycle Bin. Windows can take a while for that.
     fn throw_away(self: &Shared, f: impl FnOnce(&Shared, &str) -> Res<()> + Send + 'static) {
         let (me, id) = (self.clone(), self.editing.lock().unwrap().clone());
@@ -1142,8 +1240,9 @@ pub fn connect(ui: &App, me: &Shared) {
         me.edited(|id| me.store.update(id, |i| i.starter.push(slug.to_string())));
         me.list_mods()
     });
-    on!(on_add_mods, |me| me.start_find(0));
-    on!(on_add_kind, |me, kind| me.start_find(kind));
+    on!(on_add_mods, |me| me.start_find(0, None));
+    on!(on_find_modpack, |me, platform| me.start_find(3, Some(platform)));
+    on!(on_add_kind, |me, kind| me.start_find(kind, None));
     on!(on_kind_picked, |me, kind| {
         let ui = me.ui.unwrap();
         ui.set_find_kind(kind);
@@ -1156,9 +1255,8 @@ pub fn connect(ui: &App, me: &Shared) {
         me.clear_found(&ui);
         me.find(None, false)
     });
-    on!(on_remove_pack, |me, kind, file| me.throw_away(move |me, id| {
-        mods::remove_pack(&me.store, id, Kind::ALL[kind.clamp(1, 2) as usize], &file)
-    }));
+    on!(on_remove_pack, |me, kind, file| me
+        .throw_away(move |me, id| { mods::remove_pack(&me.store, id, Kind::ALL[kind.clamp(1, 2) as usize], &file) }));
     on!(on_get_curse_key, |me| me.check(win::browse(curse::APPLY)));
     on!(on_set_curse_key, |me, key| {
         let me = me.clone();
@@ -1183,6 +1281,13 @@ pub fn connect(ui: &App, me: &Shared) {
     on!(on_copy, |me| {
         let id = me.editing.lock().unwrap().clone();
         me.copy(&id)
+    });
+    on!(on_check_updates, |me| me.check_updates());
+    on!(on_update_mods, |me, file| me.update_mods(&file));
+    on!(on_choose_setup, |me, x, y| me.list_setups(x, y));
+    on!(on_reset_settings, |me| {
+        me.tell("The preset's settings are fresh on the next start.", false, Action::None);
+        me.throw_away(|me, id| crate::defaults::reset(&me.store, id))
     });
     on!(on_restore_mods, |me| {
         me.edited(|id| me.store.update(id, |i| i.starter.clear()));
@@ -1221,6 +1326,7 @@ pub fn connect(ui: &App, me: &Shared) {
                 me.check(win::open(&log::folder(&me.store)));
             }
             Action::Undo => me.undo(),
+            Action::GoBack(id) => me.go_back(&id, setups::earlier(&me.store, &id).first().cloned()),
             Action::ShowFile(file) => {
                 me.check(win::show_file(&file));
             }
@@ -1276,6 +1382,7 @@ pub fn connect(ui: &App, me: &Shared) {
         slint::CloseRequestResponse::KeepWindowShown
     });
     me.show_account();
+    me.show_curse();
     on!(on_quit, |me| {
         if let Some((_, stop)) = &*me.busy.lock().unwrap() {
             stop.store(true, Relaxed);

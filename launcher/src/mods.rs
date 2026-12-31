@@ -391,18 +391,24 @@ pub fn best(store: &Store, project: &str, kind: Kind, fit: Option<(&str, Loader)
     if project.starts_with(curse::MARK) {
         return curse::best(store, project, kind, fit);
     }
+    let all = versions(project, kind, fit)?;
+    let Some(v) = all.iter().find(|v| v["version_type"] == "release").or(all.first()) else { return Ok(None) };
+    read_pick(v, project).map(Some)
+}
+/// Everything Modrinth has of a project that fits, newest first.
+fn versions(project: &str, kind: Kind, fit: Option<(&str, Loader)>) -> Res<Vec<Value>> {
     let query = match fit {
         Some((version, loader)) if kind == Kind::Mod => fits(version, can_use_mods(loader)?),
         Some((version, _)) => format!("game_versions={}", enc(&json!([version]).to_string())),
         None => String::new(),
     };
-    let pin = PINS.iter().find(|p| p.0 == project && fit.is_some_and(|f| f.0 == p.1));
-    let all = match pin {
-        Some((.., version)) => json!([get_json(&format!("{API}/version/{version}"))?]),
-        None => get_json(&format!("{API}/project/{}/version?include_changelog=false&{query}", enc(project)))?,
-    };
-    let all = all.as_array().map(Vec::as_slice).unwrap_or_default();
-    let Some(v) = all.iter().find(|v| v["version_type"] == "release").or(all.first()) else { return Ok(None) };
+    if let Some((.., version)) = PINS.iter().find(|p| p.0 == project && fit.is_some_and(|f| f.0 == p.1)) {
+        return Ok(vec![get_json(&format!("{API}/version/{version}"))?]);
+    }
+    let mut all = get_json(&format!("{API}/project/{}/version?include_changelog=false&{query}", enc(project)))?;
+    Ok(all.as_array_mut().map(std::mem::take).unwrap_or_default())
+}
+fn read_pick(v: &Value, project: &str) -> Res<Pick> {
     let files = v["files"].as_array().map(Vec::as_slice).unwrap_or_default();
     let f = files.iter().find(|f| f["primary"] == true).or(files.first());
     let f = f.ok_or_else(|| format!("{} has no file to download.", title(project)))?;
@@ -411,14 +417,128 @@ pub fn best(store: &Store, project: &str, kind: Kind, fit: Option<(&str, Loader)
         return Err(format!("{} points to an unexpected file, so it wasn't installed.", title(project)));
     }
     let needs = v["dependencies"].as_array().into_iter().flatten().filter(|d| d["dependency_type"] == "required");
-    Ok(Some(Pick {
+    Ok(Pick {
         project: text(&v["project_id"]),
         file: text(&f["filename"]),
         url: text(&f["url"]),
         sha1: text(&f["hashes"]["sha1"]),
         size: f["size"].as_u64().unwrap_or(0),
         needs: needs.filter_map(|d| d["project_id"].as_str().map(Into::into)).collect(),
-    }))
+    })
+}
+
+// Updates
+
+/// A newer file for something in an instance.
+#[derive(Clone, Debug)]
+pub struct Update {
+    pub project: String,
+    pub old: Tracked,
+    pub pick: Pick,
+}
+
+/// The newer version worth offering. Someone on a beta hears about newer betas, everyone else only about releases.
+fn newer(all: &[Value], old: &Tracked) -> Option<Value> {
+    let same = |v: &Value| {
+        let files = v["files"].as_array().into_iter().flatten();
+        files.into_iter().any(|f| f["hashes"]["sha1"] == *old.sha1 || f["filename"] == *old.file)
+    };
+    let release = |v: &&Value| v["version_type"] == "release";
+    match all.iter().position(same) {
+        Some(at) if release(&&all[at]) => all[..at].iter().find(release).cloned(),
+        Some(at) => all[..at].first().cloned(),
+        None => all.iter().find(release).or(all.first()).cloned(),
+    }
+}
+/// CurseForge numbers its files in order, and the number is part of the address.
+fn file_number(url: &str) -> u64 {
+    let mut parts = url.split("/files/").nth(1).unwrap_or("").split('/').map(|p| p.parse::<u64>().unwrap_or(0));
+    parts.next().unwrap_or(0) * 1000 + parts.next().unwrap_or(0)
+}
+fn kind_of(t: &Tracked) -> Kind {
+    [Kind::Resources, Kind::Shaders].into_iter().find(|k| k.folder() == t.folder).unwrap_or(Kind::Mod)
+}
+
+/// Looks for newer files of everything whose origin is known.
+pub fn updates(store: &Store, id: &str) -> Res<Vec<Update>> {
+    let inst = identify(store, id)?;
+    let known: Vec<(&String, &Tracked)> = inst.mods.iter().collect();
+    let fit = Some((inst.version.as_str(), inst.loader));
+    let one = |project: &str, t: &Tracked| -> Res<Option<Pick>> {
+        if project.starts_with(curse::MARK) {
+            if !curse::ready(store) {
+                return Ok(None);
+            }
+            let pick = curse::best(store, project, kind_of(t), fit)?;
+            return Ok(pick.filter(|p| file_number(&p.url) > file_number(&t.url)));
+        }
+        newer(&versions(project, kind_of(t), fit)?, t).map(|v| read_pick(&v, project)).transpose()
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = Mutex::new((vec![], None));
+    std::thread::scope(|s| {
+        for _ in 0..known.len().min(8) {
+            s.spawn(|| {
+                while let Some((project, old)) = known.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let answer = one(project, old);
+                    let mut found = found.lock().unwrap();
+                    match answer {
+                        Ok(Some(pick)) => {
+                            found.0.push(Update { project: project.to_string(), old: (*old).clone(), pick })
+                        }
+                        Ok(None) => {}
+                        Err(e) => found.1 = Some(e),
+                    }
+                }
+            });
+        }
+    });
+    match found.into_inner().unwrap() {
+        (all, Some(e)) if all.is_empty() => Err(e),
+        (mut all, _) => {
+            all.sort_by(|a, b| a.old.file.cmp(&b.old.file));
+            Ok(all)
+        }
+    }
+}
+
+/// Swaps in newer files. The mods as they were stay available to go back to.
+pub fn update(store: &Store, task: &Task, id: &str, all: &[Update]) -> Res<()> {
+    crate::setups::save(store, id, false)?;
+    let mut jobs = vec![];
+    for u in all {
+        let right = if u.old.folder.is_empty() { ".jar" } else { ".zip" };
+        if !u.pick.file.ends_with(right) || u.pick.file.contains(['/', '\\']) || u.pick.sha1.is_empty() {
+            return Err(format!("{} isn't a file Strata can check and install.", u.pick.file));
+        }
+        let hold = store.tmp().join("updates").join(&u.pick.sha1);
+        jobs.push(Job { url: u.pick.url.clone(), path: hold, sha1: Some(u.pick.sha1.clone()), size: u.pick.size });
+    }
+    // Everything is here and checked before the first file changes.
+    task.download(&store.tmp(), "Getting updates", jobs)?;
+    let mut needs = vec![];
+    for u in all {
+        let dir = place(store, id, &u.old);
+        let (old, new) = (inside(&dir, &u.old.file)?, inside(&dir, &u.pick.file)?);
+        let off = !old.exists() && old.with_added_extension("disabled").exists();
+        let end = |p: PathBuf| if off { p.with_added_extension("disabled") } else { p };
+        let hold = store.tmp().join("updates").join(&u.pick.sha1);
+        fs::remove_file(end(old))
+            .map_err(|e| format!("Couldn't replace {}. Close the game and try again. ({e})", u.old.file))?;
+        fs::rename(&hold, end(new)).map_err(|e| format!("Couldn't save {}: {e}", u.pick.file))?;
+        store.update(id, |i| {
+            if let Some(t) = i.mods.get_mut(&u.project) {
+                (t.file, t.url, t.sha1) = (u.pick.file.clone(), u.pick.url.clone(), u.pick.sha1.clone());
+            }
+        })?;
+        needs.extend(u.pick.needs.iter().filter(|_| u.old.folder.is_empty()).cloned());
+    }
+    for project in needs {
+        if !store.get(id)?.mods.contains_key(&project) {
+            install(store, task, id, &project, true)?;
+        }
+    }
+    Ok(())
 }
 
 /// Works out which Modrinth projects the player's own files are, so nothing gets installed twice.
@@ -604,6 +724,28 @@ mod tests {
         toggle(&s, "my-a", "a.jar", true).unwrap();
         assert!(jars(&s, "my-a")[0].on && toggle(&s, "my-a", "../a.jar", false).is_err());
         fs::remove_dir_all(&s.home).unwrap();
+    }
+    #[test]
+    fn only_really_newer_versions_are_offered() {
+        let v = |n: &str, kind: &str| json!({ "version_number": n, "version_type": kind, "files": [{ "filename": n, "hashes": { "sha1": n } }] });
+        let all = [v("5b", "beta"), v("4", "release"), v("3b", "beta"), v("2", "release")];
+        let have = |n: &str| Tracked {
+            file: n.into(),
+            by_strata: false,
+            url: String::new(),
+            sha1: n.into(),
+            folder: String::new(),
+        };
+        let offer = |n: &str| newer(&all, &have(n)).map(|v| v["version_number"].as_str().unwrap().to_string());
+        assert_eq!(offer("2").as_deref(), Some("4"));
+        assert_eq!(offer("4"), None, "a beta isn't pushed on someone with a release");
+        assert_eq!(offer("3b").as_deref(), Some("5b"));
+        assert_eq!(offer("5b"), None, "never an older one");
+        assert_eq!(offer("unknown").as_deref(), Some("4"));
+        assert!(
+            file_number("https://edge.forgecdn.net/files/5012/34/a.jar")
+                > file_number("https://edge.forgecdn.net/files/5011/999/a.jar")
+        );
     }
     #[test]
     fn names_come_from_inside_the_file() {

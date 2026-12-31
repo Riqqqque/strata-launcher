@@ -26,6 +26,8 @@ pub enum Fix {
         file: String,
         name: String,
     },
+    /// The mods from the last run that worked.
+    GoBack,
     /// Look for this on Modrinth.
     FindMod(String),
 }

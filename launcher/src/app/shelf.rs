@@ -1,8 +1,8 @@
 //! The home screen, the arranged instances with their menus, artwork, modpacks and stats.
 use super::*;
 use crate::{
-    Crumb, Day, Extra, Fact, FileRow, Home, Icons, Menu, MenuItem, Most, PackRow, Sheet, Shelf, Shot, Stats, Tile, art,
-    curse,
+    Crumb, Day, Extra, Fact, FileRow, Home, Icons, Menu, MenuItem, Most, PackRow, Sheet, Shelf, Shot, Stats, Tile,
+    Welcome, art, curse,
     library::{self, Drop, Facts, Library, Page, Shape, Sort},
     mods::Kind,
     packs::{self, Format, Line, Plan, Ticks},
@@ -504,6 +504,9 @@ impl Launcher {
             items.push(item("new-section", "New section", i.get_list()));
             items.push(below(item("import", "Import a modpack", i.get_in())));
             items.push(item("browse", "Find a modpack", i.get_search()));
+            if !packs::prism_instances().is_empty() {
+                items.push(MenuItem { more: true, ..item("prism", "Bring from Prism", i.get_copy()) });
+            }
         } else if let Some(g) = s.library.group(id) {
             title = g.name.clone();
             let folder = g.kind == library::Kind::Folder;
@@ -587,6 +590,90 @@ impl Launcher {
         menu.set_at(-1);
     }
 
+    /// The menu with Prism's instances. Without a place it stays where it is.
+    fn list_prism(&self, at: Option<(f32, f32)>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let icon = ui.global::<Icons>().get_copy();
+        let item = |(n, (name, _)): (usize, (String, PathBuf))| MenuItem {
+            id: format!("prism:{n}").into(),
+            text: name.into(),
+            icon: icon.clone(),
+            ..Default::default()
+        };
+        self.swap_menu(
+            &ui,
+            "Bring from Prism",
+            packs::prism_instances().into_iter().enumerate().map(item).collect(),
+            at,
+        );
+    }
+    pub(super) fn list_setups(&self, x: f32, y: f32) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let id = self.editing.lock().unwrap().clone();
+        let (good, other) = (ui.global::<Icons>().get_check(), ui.global::<Icons>().get_block());
+        let items: Vec<MenuItem> = setups::earlier(&self.store, &id)
+            .into_iter()
+            .enumerate()
+            .map(|(n, s)| MenuItem {
+                id: format!("setup:{n}").into(),
+                text: format!("{}, {}", stats::ago(s.time), plural(s.mods.iter().filter(|m| m.on).count(), "mod"))
+                    .into(),
+                icon: if s.worked { good.clone() } else { other.clone() },
+                ..Default::default()
+            })
+            .collect();
+        if items.is_empty() {
+            return self.tell("Nothing yet. Play it for a minute, and Strata remembers its mods.", false, Action::None);
+        }
+        self.shelf.lock().unwrap().menu = id;
+        self.swap_menu(&ui, "Go back to", items, Some((x, y)));
+    }
+    fn swap_menu(&self, ui: &App, title: &str, items: Vec<MenuItem>, at: Option<(f32, f32)>) {
+        let menu = ui.global::<Menu>();
+        menu.set_title(title.into());
+        menu.set_items(model(items));
+        menu.set_at(-1);
+        if let Some((x, y)) = at {
+            menu.set_x(x);
+            menu.set_y(y);
+        }
+        menu.set_on(true);
+    }
+
+    // The very first start
+
+    pub(super) fn welcome(&self, ui: &App) {
+        if self.store.home.join("settings.json").exists() || !self.store.instances().is_empty() {
+            return;
+        }
+        let w = ui.global::<Welcome>();
+        w.set_prism(!packs::prism_instances().is_empty());
+        w.set_on(true);
+    }
+    fn answered(self: &Shared, step: i32, n: i32) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let w = ui.global::<Welcome>();
+        match step {
+            0 => ui.set_open_world(n),
+            1 => ui.set_on_start(n),
+            _ => {}
+        }
+        self.save_settings();
+        if step < 2 {
+            return w.set_step(step + 1);
+        }
+        w.set_on(false);
+        ui.invoke_show(if (step, n) == (2, 1) { 1 } else { 0 });
+        match (step, n) {
+            (2, 1) => {
+                let size = ui.window().size().to_logical(ui.window().scale_factor());
+                self.list_prism(Some((size.width / 2.0 - 115.0, 90.0)))
+            }
+            (2, 2) => self.start_find(3, None),
+            _ => {}
+        }
+    }
+
     fn picked(self: &Shared, what: &str) {
         let Some(ui) = self.ui.upgrade() else { return };
         let (id, folder) = {
@@ -596,7 +683,22 @@ impl Launcher {
         if what == "move" {
             return self.list_places(&id);
         }
+        if what == "prism" {
+            return self.list_prism(None);
+        }
         ui.global::<Menu>().set_on(false);
+        if let Some(n) = what.strip_prefix("prism:").and_then(|n| n.parse::<usize>().ok()) {
+            let me = self.clone();
+            thread::spawn(move || {
+                if let Some((_, dir)) = packs::prism_instances().get(n) {
+                    me.show_plan(packs::read_prism(dir));
+                }
+            });
+            return;
+        }
+        if let Some(n) = what.strip_prefix("setup:").and_then(|n| n.parse::<usize>().ok()) {
+            return self.go_back(&id, setups::earlier(&self.store, &id).get(n).cloned());
+        }
         if let Some(to) = what.strip_prefix("to:") {
             return self.move_to(&id, to);
         }
@@ -614,7 +716,7 @@ impl Launcher {
             }
             "inside" => self.ask_name("New folder", "", "Create", Naming::Group(library::Kind::Folder, id, None)),
             "import" => self.open_pack(None),
-            "browse" => self.start_find(3),
+            "browse" => self.start_find(3, None),
             "open" => self.open_folder(&id),
             "fold" => self.fold(&id),
             "rename" => self.ask_name("Rename", &self.name_of(&id), "Save", Naming::Rename(id)),
@@ -769,6 +871,7 @@ impl Launcher {
         let name: String = plan.pack.name.chars().take(40).collect();
         let from = match plan.format {
             Format::Copy => "Copy made with Strata".to_string(),
+            Format::Prism if plan.is_folder() => "From Prism".to_string(),
             f => format!("{} pack", f.label()),
         };
         let mut line = vec![tag(&plan.version, plan.loader), from];
@@ -776,6 +879,7 @@ impl Launcher {
             line.insert(0, format!("Version {}", plan.pack.version));
         }
         let mut more = match (plan.downloads(), plan.inside) {
+            (0, n) if plan.is_folder() => format!("{} to copy. Prism keeps its own.", plural(n, "file")),
             (0, n) => format!("{} inside.", plural(n, "file")),
             (d, 0) => format!("{} to download.", plural(d, "file")),
             (d, n) => format!("{} to download and {} inside.", plural(d, "file"), stats::number(n as u64)),
@@ -1351,8 +1455,10 @@ pub fn connect(ui: &App, me: &Shared) {
         stop.store(true, Relaxed)
     });
     on!(Extra, on_dropped, |me, path| me.dropped(Path::new(path.as_str())));
+    on!(Welcome, on_chose, |me, step, n| me.answered(step, n));
     on!(Stats, on_show, |me, id| me.edit(&id, Some(3)));
 
+    me.welcome(ui);
     let (a, b) = (me.clone(), me.clone());
     ui.on_change_art(move |id| a.choose_art(&id));
     ui.on_export_pack(move |id| b.start_export(&id));

@@ -86,6 +86,10 @@ pub struct Plan {
     pub inside: usize,
 }
 impl Plan {
+    /// Straight from another launcher's folder instead of a file.
+    pub fn is_folder(&self) -> bool {
+        self.source.is_dir()
+    }
     pub fn downloads(&self) -> usize {
         self.fetch.len() + self.curse.len()
     }
@@ -185,26 +189,8 @@ pub fn read(source: &Path) -> Res<Plan> {
     } else if let Some(base) = find("mmc-pack.json") {
         plan.format = Format::Prism;
         let v = parse(entry(&format!("{base}mmc-pack.json"))?.unwrap_or_default())?;
-        for c in v["components"].as_array().into_iter().flatten() {
-            let version = plain(c["version"].as_str().or(c["cachedVersion"].as_str()).unwrap_or(""))?;
-            let loader = match c["uid"].as_str().unwrap_or("") {
-                "net.minecraft" => {
-                    plan.version = version;
-                    continue;
-                }
-                "net.fabricmc.fabric-loader" => Loader::Fabric,
-                "org.quiltmc.quilt-loader" => Loader::Quilt,
-                "net.neoforged" => Loader::NeoForge,
-                "net.minecraftforge" => Loader::Forge,
-                _ => continue,
-            };
-            (plan.loader, plan.build) = (loader, version);
-        }
-        if plan.loader == Loader::Fabric {
-            plan.loader = fabric_for(&plan.version);
-        }
         let cfg = entry(&format!("{base}instance.cfg"))?.unwrap_or_default();
-        plan.pack.name = cfg.lines().find_map(|l| l.strip_prefix("name=")).unwrap_or("").trim().into();
+        prism(&mut plan, &v, &cfg)?;
         plan.roots = vec![format!("{base}minecraft/"), format!("{base}.minecraft/")];
     } else if let Some(t) = entry("strata.json")? {
         plan.format = Format::Copy;
@@ -267,6 +253,116 @@ pub fn read(source: &Path) -> Res<Plan> {
     Ok(plan)
 }
 
+/// Reads what Prism writes about an instance.
+fn prism(plan: &mut Plan, v: &Value, cfg: &str) -> Res<()> {
+    for c in v["components"].as_array().into_iter().flatten() {
+        let version = plain(c["version"].as_str().or(c["cachedVersion"].as_str()).unwrap_or(""))?;
+        let loader = match c["uid"].as_str().unwrap_or("") {
+            "net.minecraft" => {
+                plan.version = version;
+                continue;
+            }
+            "net.fabricmc.fabric-loader" => Loader::Fabric,
+            "org.quiltmc.quilt-loader" => Loader::Quilt,
+            "net.neoforged" => Loader::NeoForge,
+            "net.minecraftforge" => Loader::Forge,
+            _ => continue,
+        };
+        (plan.loader, plan.build) = (loader, version);
+    }
+    if plan.loader == Loader::Fabric {
+        plan.loader = fabric_for(&plan.version);
+    }
+    plan.pack.name = cfg.lines().find_map(|l| l.strip_prefix("name=")).unwrap_or("").trim().into();
+    Ok(())
+}
+
+/// Where Prism keeps its instances, if it is installed. Nothing else of it is ever read.
+fn prism_home() -> Option<PathBuf> {
+    #[cfg(any(test, feature = "drive"))]
+    return std::env::var_os("STRATA_PRISM").map(PathBuf::from);
+    #[cfg(not(any(test, feature = "drive")))]
+    {
+        let home = PathBuf::from(std::env::var_os("APPDATA")?).join("PrismLauncher");
+        let settings = fs::read_to_string(home.join("prismlauncher.cfg")).unwrap_or_default();
+        let dir =
+            settings.lines().find_map(|l| l.strip_prefix("InstanceDir=")).unwrap_or("instances").trim().to_string();
+        Some(home.join(dir))
+    }
+}
+/// The names and folders of Prism's instances.
+pub fn prism_instances() -> Vec<(String, PathBuf)> {
+    let folders = prism_home().and_then(|h| fs::read_dir(h).ok()).into_iter().flatten().flatten().map(|e| e.path());
+    let mut all: Vec<(String, PathBuf)> = folders
+        .filter(|p| p.join("mmc-pack.json").is_file())
+        .map(|p| {
+            let cfg = fs::read_to_string(p.join("instance.cfg")).unwrap_or_default();
+            let name = cfg.lines().find_map(|l| l.strip_prefix("name=")).map(|n| n.trim().to_string());
+            let folder = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            (name.filter(|n| !n.is_empty()).unwrap_or(folder), p)
+        })
+        .collect();
+    all.sort_by_key(|a| a.0.to_lowercase());
+    all
+}
+/// Plans a copy of an instance straight from Prism's folder, which stays as it is.
+pub fn read_prism(dir: &Path) -> Res<Plan> {
+    let v = crate::store::read_json(&dir.join("mmc-pack.json"))?;
+    let cfg = fs::read_to_string(dir.join("instance.cfg")).unwrap_or_default();
+    let root = ["minecraft", ".minecraft"].into_iter().find(|r| dir.join(r).is_dir()).unwrap_or("minecraft");
+    let mut plan = Plan {
+        format: Format::Prism,
+        pack: Pack::default(),
+        version: String::new(),
+        loader: Loader::Vanilla,
+        build: String::new(),
+        fetch: vec![],
+        curse: vec![],
+        roots: vec![root.into()],
+        tracked: Value::Null,
+        source: dir.into(),
+        inside: 0,
+    };
+    prism(&mut plan, &v, &cfg)?;
+    if plan.version.is_empty() {
+        return Err("Prism doesn't say which Minecraft version this instance needs.".into());
+    }
+    plan.inside = everything(&dir.join(root)).len();
+    Ok(plan)
+}
+/// Every real file below a folder, as its path from there. Links are left alone.
+fn everything(dir: &Path) -> Vec<PathBuf> {
+    let (mut all, mut todo) = (vec![], vec![PathBuf::new()]);
+    while let Some(folder) = todo.pop() {
+        for e in fs::read_dir(dir.join(&folder)).into_iter().flatten().flatten() {
+            let path = folder.join(e.file_name());
+            match e.file_type() {
+                Ok(t) if t.is_dir() => {
+                    if !(folder.as_os_str().is_empty()
+                        && ["logs", "crash-reports"].iter().any(|n| path.as_os_str() == *n))
+                    {
+                        todo.push(path);
+                    }
+                }
+                Ok(t) if t.is_file() => all.push(path),
+                _ => {}
+            }
+        }
+    }
+    all
+}
+fn copy_folder(task: &Task, from: &Path, to: &Path) -> Res<()> {
+    let files = everything(from);
+    for (i, f) in files.iter().enumerate() {
+        task.check()?;
+        (task.report)("Copying", i as f32 / files.len() as f32);
+        let target = to.join(f);
+        let copied = fs::create_dir_all(target.parent().unwrap_or(to)).and_then(|_| fs::copy(from.join(f), target));
+        copied.map_err(|e| format!("Couldn't copy {}: {e}", f.display()))?;
+    }
+    Ok(())
+}
+
 /// Makes the instance a pack will be installed into.
 pub fn begin(store: &Store, plan: &Plan, name: &str) -> Res<String> {
     let name: String = name.trim().chars().take(40).collect();
@@ -324,6 +420,9 @@ pub fn fill(store: &Store, task: &Task, plan: &Plan, id: &str) -> Res<Vec<u64>> 
 
 fn unpack(task: &Task, plan: &Plan, to: &Path) -> Res<()> {
     let bad = |e: &dyn std::fmt::Display| format!("The pack couldn't be unpacked: {e}");
+    if plan.source.is_dir() {
+        return plan.roots.iter().try_for_each(|r| copy_folder(task, &plan.source.join(r), to));
+    }
     let mut zip = game::open_zip(&plan.source)?;
     let (count, mut total) = (zip.len(), 0u64);
     for root in &plan.roots {
@@ -839,6 +938,41 @@ mod tests {
             assert!(!s.game_dir(&new).join("saves").exists() && !out.with_added_extension("part").exists());
         }
         assert_eq!(s.get(&id).unwrap().pack, pack);
+        fs::remove_dir_all(&s.home).unwrap();
+    }
+    #[test]
+    fn prism_instances_are_copied_and_left_alone() {
+        let s = crate::store::tests::temp("prism");
+        let from = s.home.join("theirs/One");
+        for (file, text) in [
+            ("instance.cfg", "[General]\nname=My One\n"),
+            (
+                "mmc-pack.json",
+                r#"{"components":[{"uid":"net.minecraft","version":"1.21.11"},{"uid":"net.fabricmc.fabric-loader","version":"0.18.4"}]}"#,
+            ),
+            (".minecraft/mods/a.jar", "a"),
+            (".minecraft/saves/w/level.dat", "w"),
+            (".minecraft/logs/latest.log", "l"),
+        ] {
+            fs::create_dir_all(from.join(file).parent().unwrap()).unwrap();
+            fs::write(from.join(file), text).unwrap();
+        }
+        let plan = read_prism(&from).unwrap();
+        assert_eq!(
+            (plan.pack.name.as_str(), plan.version.as_str(), plan.loader, plan.inside),
+            ("My One", "1.21.11", Loader::Fabric, 2)
+        );
+        let task = Task { stop: Default::default(), deep: false, report: Box::new(|_, _| {}) };
+        let id = begin(&s, &plan, "Copied").unwrap();
+        fill(&s, &task, &plan, &id).unwrap();
+        let game = s.game_dir(&id);
+        assert!(
+            game.join("mods/a.jar").is_file()
+                && game.join("saves/w/level.dat").is_file()
+                && !game.join("logs").exists()
+        );
+        assert!(from.join(".minecraft/logs/latest.log").is_file());
+        assert_eq!(s.get(&id).unwrap().loader_version, "0.18.4");
         fs::remove_dir_all(&s.home).unwrap();
     }
 }

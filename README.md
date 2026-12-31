@@ -8,6 +8,8 @@ A fast, open source Minecraft launcher. It works on Windows with Fabric, NeoForg
 - Your own instances, in folders and sections that you drag around, with your own artwork. Every move can be undone.
 - Mods, resource packs, shaders and modpacks from Modrinth and CurseForge.
 - Modpacks: open and make packs for Modrinth, CurseForge and Prism, or a full copy of an instance.
+- Mod updates only when you ask, and a way back to the mods that worked before.
+- Copies instances over from Prism, which stays as it is.
 - Play time and other stats, for each instance and in total. They stay on your PC.
 - Clear crash messages that name the mod behind it and offer a fix.
 

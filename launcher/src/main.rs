@@ -16,6 +16,7 @@ mod log;
 mod mods;
 mod net;
 mod packs;
+mod setups;
 mod stats;
 mod store;
 mod win;
